@@ -57,19 +57,24 @@ public class CEX : Form {
  }
  static void Log(string message){try{string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CEX","Logs");Directory.CreateDirectory(folder);File.AppendAllText(Path.Combine(folder,"runtime.log"),DateTime.Now.ToString("s")+" "+message+Environment.NewLine);}catch{}}
  [STAThread] public static void Main(string[] args){try{if(CexUpdate.Apply(args))return; CexUpdate.Cleanup(args); using(var mutex=new System.Threading.Mutex(false,"Local\\CEX_Overlay")){if(!mutex.WaitOne(0))return; try{if(CexUpdate.Check())return;EnableDpiAwareness();Application.EnableVisualStyles();Application.Run(new CEX());}finally{mutex.ReleaseMutex();}}}catch(Exception ex){Log(ex.ToString());MessageBox.Show(ex.Message,"CEX startup error");}}
- public CEX(){Text="CEX v0.5.31";TopMost=true;ShowInTaskbar=false;Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ClientSize=new Size(1024,98);BackColor=Color.FromArgb(32,32,32);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
+ public CEX(){Text="CEX v0.5.32";TopMost=true;ShowInTaskbar=false;Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ClientSize=new Size(1024,98);BackColor=Color.FromArgb(32,32,32);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
  ResizeOverlay(Width, GetScale(IntPtr.Zero));
  LoadOpacity(); LoadPosition(); LoadTheme();
  ContextMenuStrip menu=new ContextMenuStrip();
- menu.Items.Add("오버레이 표시",null,(s,e)=>{overlayEnabled=true;Tick();});
- menu.Items.Add("오버레이 숨기기",null,(s,e)=>{overlayEnabled=false;Hide();});
- menu.Items.Add("설정",null,(s,e)=>OpenOpacitySettings());
+ var toggle=new ToolStripMenuItem("오버레이 숨기기");
+ toggle.Click+=(sender,e)=>{overlayEnabled=!overlayEnabled;toggle.Text=overlayEnabled?"오버레이 숨기기":"오버레이 표시";if(!overlayEnabled)Hide();else Tick();};
+ menu.Items.Add(toggle);
+ menu.Items.Add("설정",null,(sender,e)=>OpenOpacitySettings());
+ menu.Items.Add("기록 초기화",TrashIcon(),(sender,e)=>ConfirmReset());
  menu.Items.Add(new ToolStripSeparator());
  menu.Items.Add("CEX 완전 종료",null,(s,e)=>{quitting=true;Close();});
- tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CEX v0.5.31";tray.ContextMenuStrip=menu;tray.Visible=true;
+ tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CEX v0.5.32";tray.ContextMenuStrip=menu;tray.Visible=true;
  tray.MouseDoubleClick+=(s,e)=>{if(e.Button==MouseButtons.Left)OpenOpacitySettings();};
  timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>Tick();}
 
+ static Bitmap TrashIcon(){var b=new Bitmap(24,24);using(var g=Graphics.FromImage(b))using(var p=new Pen(Color.FromArgb(235,75,75),2)){g.SmoothingMode=SmoothingMode.AntiAlias;p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,4,6,20,6);g.DrawLine(p,9,3,15,3);g.DrawLine(p,6,6,7,20);g.DrawLine(p,18,6,17,20);g.DrawLine(p,7,20,17,20);g.DrawLine(p,10,10,10,16);g.DrawLine(p,14,10,14,16);}return b;}
+ void ConfirmReset(){using(var f=new Form()){f.Text="기록 초기화";f.FormBorderStyle=FormBorderStyle.FixedDialog;f.StartPosition=FormStartPosition.CenterScreen;f.ShowInTaskbar=false;f.TopMost=true;f.MaximizeBox=false;f.MinimizeBox=false;f.BackColor=Color.FromArgb(32,32,32);f.ForeColor=Color.White;f.ClientSize=new Size(360,155);f.Font=new Font("Malgun Gothic",10);var label=new Label(){Text="기록을 초기화할까요?\r\n사냥 시간, 평균 전투 시간, 전투 횟수가 초기화됩니다.",Location=new Point(18,18),Size=new Size(324,76)};var cancel=new Button(){Text="취소",DialogResult=DialogResult.Cancel,Location=new Point(160,108),Size=new Size(85,32),FlatStyle=FlatStyle.Flat,ForeColor=Color.White};var reset=new Button(){Text="초기화",DialogResult=DialogResult.OK,Location=new Point(255,108),Size=new Size(85,32),FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(165,45,45),ForeColor=Color.White};f.Controls.Add(label);f.Controls.Add(cancel);f.Controls.Add(reset);f.CancelButton=cancel;f.AcceptButton=cancel;if(f.ShowDialog()!=DialogResult.OK)return;}
+ InterruptCount();huntTime.Reset();huntStarted=false;battles=0;measuredBattles=0;totalBattleSeconds=0;Invalidate();}
  int opacityPercent=100;
  Form opacitySettings;
  bool lightTheme;
@@ -112,7 +117,7 @@ public class CEX : Form {
  void Line(Graphics g,int y){using(var p=new Pen(Color.FromArgb(53,56,62)))g.DrawLine(p,24,y,376,y);}
  protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);var g=e.Graphics;g.ScaleTransform(scale,scale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
  Fill(g,new Rectangle(24,23,44,44),14,Color.FromArgb(48,59,53));using(var p=new Pen(Accent,2)){for(int i=0;i<3;i++){int y=35+i*10;g.DrawLine(p,35,y,57,y);g.DrawEllipse(p,39+(i%2)*9,y-3,6,6);}}
- Txt(g,"오버레이 설정",20,Ink,80,23,true);Txt(g,"CEX v0.5.31",12,Muted,81,49);Fill(g,new Rectangle(344,18,36,36),12,new Rectangle(344,18,36,36).Contains(mouse)?Color.FromArgb(83,48,53):Color.FromArgb(39,42,48));using(var p=new Pen(Ink,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,356,30,368,42);g.DrawLine(p,368,30,356,42);}Line(g,82);
+ Txt(g,"오버레이 설정",20,Ink,80,23,true);Txt(g,"CEX v0.5.32",12,Muted,81,49);Fill(g,new Rectangle(344,18,36,36),12,new Rectangle(344,18,36,36).Contains(mouse)?Color.FromArgb(83,48,53):Color.FromArgb(39,42,48));using(var p=new Pen(Ink,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,356,30,368,42);g.DrawLine(p,368,30,356,42);}Line(g,82);
  Txt(g,"불투명도",16,Ink,24,100,true);Txt(g,"오버레이 표시 강도",12,Muted,24,124);using(var f=new Font("Malgun Gothic",32,FontStyle.Bold,GraphicsUnit.Pixel))using(var b=new SolidBrush(Accent))DrawRight(g,val+"%",f,b,376,98);
  Fill(g,new Rectangle(32,163,336,6),6,Color.FromArgb(56,61,70));int x=32+(val-20)*336/80;if(x>32)Fill(g,new Rectangle(32,163,Math.Max(6,x-32),6),6,Accent);using(var b=new SolidBrush(Accent))g.FillEllipse(b,x-9,157,18,18);Txt(g,"투명",12,Muted,24,181);Txt(g,"불투명",12,Muted,334,181);
  int[] presets={40,60,80,100};for(int i=0;i<4;i++){int xx=24+i*90;bool selected=val==presets[i];Fill(g,new Rectangle(xx,211,82,38),12,selected?Color.FromArgb(52,75,60):Color.FromArgb(39,42,48));Txt(g,presets[i]+"%",15,selected?Accent:Ink,xx+22,220,true);}Line(g,266);Txt(g,"✓  변경 사항 자동 저장",12,Muted,24,280);Txt(g,"초기화",13,Ink,329,279);
@@ -146,7 +151,7 @@ public class CEX : Form {
  static void DrawRight(Graphics g,string text,Font f,Brush b,int right,int y){using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Far;g.DrawString(text,f,b,new PointF(right,y),fmt);}}
  protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);var g=e.Graphics;g.ScaleTransform(uiScale,uiScale);int logicalWidth=(int)Math.Floor(ClientSize.Width/uiScale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
  Color tone=hasValue?Tone():(lightTheme?Color.FromArgb(100,104,110):Color.FromArgb(180,184,190));
- using(var f=new Font("Malgun Gothic",13.333f,FontStyle.Bold,GraphicsUnit.Pixel))using(var b=new SolidBrush(ForegroundInk()))g.DrawString("CEX v0.5.31",f,b,14,10);
+ using(var f=new Font("Malgun Gothic",13.333f,FontStyle.Bold,GraphicsUnit.Pixel))using(var b=new SolidBrush(ForegroundInk()))g.DrawString("CEX v0.5.32",f,b,14,10);
  using(var f=new Font("Malgun Gothic",21.333f,FontStyle.Bold,GraphicsUnit.Pixel))using(var b=new SolidBrush(tone))g.DrawString(hasValue?string.Format("약 {0:N0} / 4,000 ({1:P1})",Math.Round(ratio*4000),ratio):"포만감 인식 대기",f,b,13,38);
  using(var f=new Font("Malgun Gothic",12f,FontStyle.Regular,GraphicsUnit.Pixel))using(var b=new SolidBrush((lightTheme?Color.FromArgb(90,94,100):Color.FromArgb(170,170,170)))){DrawRight(g,"사냥 시간",f,b,logicalWidth-274,20);DrawRight(g,"평균 전투 시간",f,b,logicalWidth-132,20);DrawRight(g,"전투 횟수",f,b,logicalWidth-16,20);}
  using(var f=new Font("Malgun Gothic",21.333f,FontStyle.Bold,GraphicsUnit.Pixel))using(var b=new SolidBrush(!huntStarted?Color.FromArgb(136,136,136):huntTime.IsRunning?ForegroundInk():(lightTheme?Color.FromArgb(145,95,0):Color.FromArgb(229,195,107))))DrawRight(g,HuntText(),f,b,logicalWidth-274,39);
@@ -226,7 +231,7 @@ internal static class CexUpdate {
  if(Environment.GetCommandLineArgs().Length>1)return false;
  System.Net.ServicePointManager.SecurityProtocol=(System.Net.SecurityProtocolType)3072;
  using(var w=new Client()){string j=w.DownloadString(Manifest);var m=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,string>>(j);string v=m["version"],hash=m["sha256"];
- if(!Valid(v)||new Version(v)<=new Version("0.5.31"))return false;
+ if(!Valid(v)||new Version(v)<=new Version("0.5.32"))return false;
  if(!System.Text.RegularExpressions.Regex.IsMatch(hash,"^[a-fA-F0-9]{64}$"))throw new IOException("Invalid hash");
  string exe=Application.ExecutablePath;tmp=Path.Combine(Path.GetDirectoryName(exe),"CEX-update-"+Guid.NewGuid().ToString("N")+".exe");w.DownloadFile(Root+v+"/CEX.exe",tmp);
  if(!Hash(tmp).Equals(hash,StringComparison.OrdinalIgnoreCase))throw new IOException("Update hash mismatch");
