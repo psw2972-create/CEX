@@ -1,0 +1,13 @@
+name: CEX permissions check
+on:
+  push:
+    paths:
+      - '.github/workflows/permissions-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - run: Write-Output 'CEX workflow is running'
