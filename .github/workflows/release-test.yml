@@ -1,0 +1,22 @@
+name: CEX release publishing test
+on:
+  push:
+    paths:
+      - '.github/workflows/release-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish isolated draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          tag="cex-publish-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf 'CEX automated publishing test\n' > publish-test.txt
+          gh release create "$tag" publish-test.txt --draft --prerelease --target "$GITHUB_SHA" --title "CEX publishing test" --notes "Test only. Not a CEX update."
+          gh release view "$tag" --json isDraft,assets,url
