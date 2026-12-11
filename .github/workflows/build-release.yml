@@ -2,7 +2,7 @@ name: CEX build and release
 on:
   push:
     branches: [main]
-    paths: ['CEX.cs', 'CEX.ico']
+    paths: ['CEX.cs', 'CEX.ico', '.github/workflows/build-release.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
           $current = Get-Content update-exe.json -Raw | ConvertFrom-Json
           if ([version]$version -le [version]$current.version) { throw 'Version must increase' }
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /win32icon:CEX.ico /out:CEX.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll CEX.cs
+          & $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /win32icon:CEX.ico /out:CEX.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll CEX.cs
           if ($LASTEXITCODE -ne 0 -or !(Test-Path CEX.exe)) { throw 'Compilation failed' }
           "CEX_VERSION=$version" >> $env:GITHUB_ENV
       - name: Publish release and update manifest
