@@ -1,0 +1,69 @@
+name: CUCKOO package build
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version
+        required: true
+        default: '0.6.17'
+      publish:
+        description: Publish release and update manifest
+        type: boolean
+        default: false
+  push:
+    paths:
+      - '.github/workflows/cuckoo-package.yml'
+      - 'CUCKOO_v*_packaging.zip'
+permissions:
+  contents: write
+concurrency:
+  group: cuckoo-package
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version || '0.6.17' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Extract and build
+        shell: pwsh
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          Expand-Archive "CUCKOO_v${env:VERSION}_packaging.zip" -DestinationPath package
+          Set-Location package
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { throw 'venv failed' }
+          $script = Get-Content Build.bat | Where-Object { $_ -notmatch '^\s*pause\s*$' }
+          $script | Set-Content CI-Build.bat -Encoding ascii
+          cmd /c CI-Build.bat
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          if (!(Test-Path CUCKOO.exe) -or (Get-Item CUCKOO.exe).Length -lt 1000000) { throw 'Missing executable' }
+          if (!(Select-String -Path CEX.cs -SimpleMatch $env:VERSION -Quiet)) { throw 'Version mismatch' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CUCKOO-${{ env.VERSION }}
+          path: package/CUCKOO.exe
+          if-no-files-found: error
+      - name: Publish verified build
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $tag = "v$env:VERSION"
+          $old = Get-Content update-exe.json | ConvertFrom-Json
+          if ([version]$env:VERSION -le [version]$old.version) { throw 'Version must increase' }
+          $hash = (Get-FileHash package/CUCKOO.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          gh release create $tag package/CUCKOO.exe --title "CUCKOO $tag" --notes "CUCKOO $tag" --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Release failed' }
+          @{version=$env:VERSION;sha256=$hash} | ConvertTo-Json | Set-Content update-exe.json -Encoding ascii
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update-exe.json
+          git commit -m "Publish CUCKOO $tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Commit failed' }
+          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { throw 'Manifest push failed' }
