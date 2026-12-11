@@ -2,7 +2,7 @@ name: CEX build and release
 on:
   push:
     branches: [main]
-    paths: ['CEX.cs', 'CEX.ico', '.github/workflows/build-release.yml']
+    paths: ['CEX.cs', 'CEX.ico']
   workflow_dispatch:
 permissions:
   contents: write
@@ -14,11 +14,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Compile and validate version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $source = Get-Content CEX.cs -Raw
@@ -27,45 +26,22 @@ jobs:
           $version = $match.Groups[1].Value
           $current = Get-Content update-exe.json -Raw | ConvertFrom-Json
           if ([version]$version -le [version]$current.version) { Write-Host 'Waiting for newer source version'; exit 0 }
-          $build = @'
-          @echo on
-          setlocal
-          cd /d "%~dp0"
-          for %%F in (catalog.json CEX_DB_Final_v1.0.zip engine.py fetch_models.py requirements.txt CUCKOO.manifest CEX.ico) do if not exist "%%F" (echo Missing required file: %%F & exit /b 1)
-          if not exist thumbs\ (echo Missing thumbs directory & exit /b 1)
-          if not exist ".venv\Scripts\python.exe" python -m venv .venv
-          if errorlevel 1 goto fail
-          ".venv\Scripts\python.exe" -m pip install -r requirements.txt pyinstaller
-          if errorlevel 1 goto fail
-          ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onedir --name worker --collect-all windows_capture --collect-all onnxruntime engine.py
-          if errorlevel 1 goto fail
-          copy /y catalog.json dist\worker\
-          if errorlevel 1 goto fail
-          copy /y CEX_DB_Final_v1.0.zip dist\worker\
-          if errorlevel 1 goto fail
-          xcopy thumbs dist\worker\thumbs\ /E /I /Y
-          if errorlevel 1 goto fail
-          ".venv\Scripts\python.exe" fetch_models.py
-          if errorlevel 1 goto fail
-          ".venv\Scripts\python.exe" -c "import shutil; shutil.make_archive('payload','zip','dist/worker')"
-          if errorlevel 1 goto fail
-          powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $base='https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/'; Invoke-WebRequest -UseBasicParsing ($base+'packages/pretendard/dist/public/static/alternative/Pretendard-SemiBold.ttf') -OutFile Pretendard-SemiBold.ttf; Invoke-WebRequest -UseBasicParsing ($base+'LICENSE') -OutFile Pretendard-LICENSE.txt"
-          if errorlevel 1 goto fail
-          set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
-          "%CSC%" /nologo /codepage:65001 /target:winexe /win32manifest:CUCKOO.manifest /platform:anycpu /win32icon:CEX.ico /out:CUCKOO.exe /resource:payload.zip,CEX.payload.zip /resource:Pretendard-SemiBold.ttf,CUCKOO.Pretendard.ttf /resource:Pretendard-LICENSE.txt,CUCKOO.Pretendard.LICENSE /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll CEX.cs
-          if errorlevel 1 goto fail
-          echo Build complete. Copy CUCKOO.exe alone to a new folder and run.
-          exit /b 0
-          :fail
-          echo Packaging failed. Send the error shown above.
-          exit /b 1
-          
-          '@
-          $build | Set-Content -LiteralPath .\CUCKOO-package-ci.cmd -Encoding ascii
-          & cmd.exe /d /c .\CUCKOO-package-ci.cmd
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path CUCKOO.exe)) { throw 'Packaging failed' }
-          if ((Get-Item CUCKOO.exe).Length -lt 10000000) { throw 'Package unexpectedly small' }
+          gh release download package-base-v0.6.20 --pattern recovered_payload.zip --output payload.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Upload recovered_payload.zip to package-base-v0.6.20 release first' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path payload.zip).Path)
+          try {
+            foreach ($name in @('worker.exe','rec.onnx','dict.txt','catalog.json','CEX_DB_Final_v1.0.zip')) {
+              if (!$zip.GetEntry($name)) { throw "Missing payload entry: $name" }
+            }
+          } finally { $zip.Dispose() }
+          $base = 'https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/'
+          Invoke-WebRequest ($base+'packages/pretendard/dist/public/static/alternative/Pretendard-SemiBold.ttf') -OutFile Pretendard-SemiBold.ttf
+          Invoke-WebRequest ($base+'LICENSE') -OutFile Pretendard-LICENSE.txt
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /win32icon:CEX.ico /out:CUCKOO.exe /resource:payload.zip,CEX.payload.zip /resource:Pretendard-SemiBold.ttf,CUCKOO.Pretendard.ttf /resource:Pretendard-LICENSE.txt,CUCKOO.Pretendard.LICENSE /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll CEX.cs
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path CUCKOO.exe)) { throw 'Compilation failed' }
+          if ((Get-Item CUCKOO.exe).Length -lt (Get-Item payload.zip).Length) { throw 'Package unexpectedly small' }
           "CEX_VERSION=$version" >> $env:GITHUB_ENV
       - name: Publish release and update manifest
         if: env.CEX_VERSION != ''
