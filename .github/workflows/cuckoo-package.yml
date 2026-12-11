@@ -5,7 +5,7 @@ on:
       version:
         description: Package version
         required: true
-        default: '0.6.19'
+        default: '0.6.20'
       publish:
         description: Publish release and update manifest
         type: boolean
@@ -23,7 +23,7 @@ jobs:
   build:
     runs-on: windows-latest
     env:
-      VERSION: ${{ inputs.version || '0.6.19' }}
+      VERSION: ${{ inputs.version || '0.6.20' }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
