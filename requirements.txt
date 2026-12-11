@@ -1,0 +1,9 @@
+opencv-python
+numpy
+Pillow
+onnxruntime
+
+mss
+psutil
+
+windows-capture
