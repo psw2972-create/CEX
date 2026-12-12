@@ -612,6 +612,21 @@ def backfill_attribute(records, counts, tracks, family_key, confirmed_name):
   changed+=1
  return changed
 
+def retry_pickup(reader,im,names,families):
+ # Independent preprocessing, never invent quantity or elemental suffix.
+ enlarged=cv2.resize(im,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC)
+ sharp=cv2.addWeighted(enlarged,1.7,cv2.GaussianBlur(enlarged,(3,3),0),-.7,0)
+ votes=set()
+ for v in (sharp,cv2.threshold(enlarged,0,255,cv2.THRESH_BINARY+cv2.THRESH_OTSU)[1]):
+  parsed=messages(reader.read(v))
+  if len(parsed)!=1:continue
+  raw,qty,verb=parsed[0];rows,kind=resolve(raw,names,families)
+  if verb=='획득' and kind=='exact' and len(rows)==1:votes.add((rows[0]['name'],qty))
+ return votes
+
+def row_signature(im):
+ return cv2.resize(im,(128,16),interpolation=cv2.INTER_AREA).astype(np.float32)
+
 def main():
  cv2.setNumThreads(1)
  p=argparse.ArgumentParser();p.add_argument('video',nargs='?');p.add_argument('--live',action='store_true');p.add_argument('--output',default='results_v19');p.add_argument('--limit',type=float,default=0);p.add_argument('--no-ocr',action='store_true');p.add_argument('--bridge',action='store_true');a=p.parse_args()
@@ -642,7 +657,7 @@ def main():
   state=json.loads((out/'live.json').read_text(encoding='utf-8'))
   baseline={r['name']:r for r in state['items']};total=state['total']
   restart_rows={tuple(r) for r in state.get('visible',[])}
- diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set()
+ diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();visual=[];visual_id=0;retry_budget_at=-100
  def snapshot(key,img):
   if key not in saved and len(saved)<300 and (key.startswith('review_') or len(saved)<240):
    ok,buf=cv2.imencode('.png',img)
@@ -662,7 +677,7 @@ def main():
       if n%60==0:print(f"Waiting for capture: frames={cap.frames}, skipped={cap.skipped}, target={cap.capture_hwnd}",flush=True)
       continue
      break
-    frame=cv2.resize(frame,(1024,768));crop=frame[66:200,:460];current=[]
+    frame=cv2.resize(frame,(1024,768));crop=frame[66:200,:460];current=[];observed=[]
     icons=tracker.observe(frame,t)
     for icon in icons:
      if not icon['claimed'] and icon['id'] not in pending and icon['id'] not in finished and icon.get('observations',0)>=3:pending[icon['id']]=(t,icon['crop'].copy(),frame[7:105,300:725].copy())
@@ -676,7 +691,9 @@ def main():
       w.writerow([round(t,2),y,text])
      except Exception:
       traceback.print_exc();continue
-     for raw,qty,verb in messages(text):
+     parsed=messages(text)
+     observed.append((y,im.copy(),parsed))
+     for raw,qty,verb in parsed:
       rows,kind=resolve(raw,names,families);name=rows[0]['name'] if rows and kind!='attribute' else raw
       if kind=='excluded_notice':name=re.sub(r'\(?(?:거래[불물]가|어래불가)(?:\)|키|기)?$','',norm(raw))+'(거래불가)' 
       current.append((name,qty,kind,verb,value(rows),y,rows,raw,restored.get(norm(raw))))
@@ -693,7 +710,50 @@ def main():
     current=[r for r in current if (r[0],r[1]) not in restart_rows]
     last_visible=visible;last_frame_t=t;was_paused=paused
     if paused:
-     tracks=[];pending.clear()
+     tracks=[];pending.clear();visual=[]
+    if not paused and reader is not None:
+     seen_visual=set()
+     for y,im,parsed in observed:
+      sig=row_signature(im)
+      candidates=[v for v in visual if v['id'] not in seen_visual and t-v['last']<=.45 and abs(v['y']-y)<=24 and abs(v['width']-im.shape[1])<=12 and float(np.mean(np.abs(v['sig']-sig)))<=13]
+      v=min(candidates,key=lambda v:float(np.mean(np.abs(v['sig']-sig))),default=None)
+      if v is None:
+       visual_id+=1;v=dict(id=visual_id,y=y,last=t,sig=sig,width=im.shape[1],samples=[],blocked=False);visual.append(v)
+      seen_visual.add(v['id']);v.update(y=y,last=t,sig=sig,width=im.shape[1])
+      # Any parsed message is handled by the existing event pipeline.
+      if parsed:v['blocked']=True
+      elif not v['blocked'] and len(v['samples'])<3:
+       digest=hashlib.sha256(im.tobytes()).digest()
+       if all(digest!=x[0] for x in v['samples']):v['samples'].append((digest,im.copy()))
+     # Only recover disappeared, never-parsed rows with independent frame agreement.
+     for v in list(visual):
+      if t-v['last']<=.45:continue
+      if v['blocked'] or len(v['samples'])<2 or t-v['last']>4:
+       visual.remove(v);continue
+      if t-retry_budget_at<.5:continue
+      retry_budget_at=t;visual.remove(v)
+      snapshot('review_visual_'+str(v['id']),v['samples'][0][1])
+      votes=collections.Counter()
+      try:
+       for _,im in v['samples']:
+        for vote in retry_pickup(reader,im,names,families):votes[vote]+=1
+      except Exception:
+       traceback.print_exc();continue
+      if len(votes)!=1:continue
+      (name,qty),hits=next(iter(votes.items()))
+      if hits<2 or (name,qty) in restart_rows or (name,qty) in visible:continue
+      # Prefer a missed count over duplicating a nearby existing event.
+      if any(r[1]==name and r[2]==qty and abs(r[0]-v['last'])<=5 for r in records.values()):continue
+      now_paused,stamp=pause_state()
+      if now_paused or (a.bridge and a.live and cap.frame_wall<stamp):continue
+      rows,kind=resolve(name,names,families);price=value(rows)
+      if kind!='exact' or len(rows)!=1:continue
+      status='trial_counted' if price else 'unpriced'
+      if not price and not rows[0].get('include_profit'):continue
+      next_id+=1;events+=1;recovered+=1;subtotal=qty*price
+      records[next_id]=[round(v['last'],2),name,qty,status,subtotal,next_id,'',0.,0.,round(t,2),name,'frame_recovered']
+      if subtotal:total+=subtotal;counts[name]+=qty
+     visual=visual[-80:]
     tracks=[q for q in tracks if t-q['last']<=2.5]
     used=set()
     for name,qty,kind,verb,price,y,rows,raw,hanja_name in current:
