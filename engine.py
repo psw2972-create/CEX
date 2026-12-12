@@ -258,6 +258,31 @@ def artwork_scores(roi,T,M,idx):
     best=np.maximum(best,1-err if len(idx)==1 else (1-err)-.08*(1-shape))
  return best
 
+def sage_color_scores(roi,T,M,idx):
+ # Compare saturated foreground hue distributions in the upper crystal.
+ def hist(im,mask):
+  hsv=cv2.cvtColor(np.clip(im*255,0,255).astype(np.uint8),cv2.COLOR_BGR2HSV)
+  h,s,v=cv2.split(hsv)
+  w=mask*(s>=95)*(v>=65)
+  w[19:]=0
+  bins=np.bincount((h//10).ravel(),weights=w.ravel(),minlength=18)
+  if bins.sum()<8:return None
+  bins=(bins+0.35*np.roll(bins,1)+0.35*np.roll(bins,-1))
+  return bins/bins.sum()
+ refs=[hist(T[i],M[i]) for i in idx]
+ best=np.zeros(len(idx))
+ for frac in (.42,.48,.54,.60,.66):
+  side=round(roi.shape[0]*frac)
+  for dx in (-3,0,3):
+   for dy in (-3,0,3):
+    x=(roi.shape[1]-side)//2+dx;y=(roi.shape[0]-side)//2+dy
+    q=cv2.resize(roi[y:y+side,x:x+side],(32,32)).astype(np.float32)/255
+    for j,i in enumerate(idx):
+     a=hist(q,M[i])
+     if a is not None and refs[j] is not None:
+      best[j]=max(best[j],float(np.minimum(a,refs[j]).sum()))
+ return best
+
 class IconTracker:
  def __init__(self):
   self.active=[];self.history=[];self.seq=0;self.last=-100;self.pending_slots=[]
@@ -638,6 +663,22 @@ def main():
         best=score;icon_id=icon['id'];winner=idx[order[0]]
         margin=score-float(scores[order[1]]) if len(order)>1 else 1.
      verified=best>=.90 and margin>=.06
+     if not verified and family_key=='현자의원석' and len(idx)>=2:
+      color_candidates=[]
+      for icon in icons:
+       if icon['claimed']:continue
+       key=('sage_color',tuple(idx))
+       cache=icon.setdefault('scores',{})
+       if key not in cache:cache[key]=sage_color_scores(icon['crop'],T,M,idx)
+       colors=cache[key];order=np.argsort(colors)[::-1]
+       j=int(order[0]);score=float(colors[j]);gap=score-float(colors[order[1]])
+       art=cache.get(tuple(idx))
+       if score>=.78 and gap>=.16 and art is not None and float(art[j])>=.78:
+        color_candidates.append((score,gap,idx[j],icon['id']))
+      color_candidates.sort(reverse=True)
+      if color_candidates and (len(color_candidates)==1 or color_candidates[0][0]-color_candidates[1][0]>=.08):
+       best,margin,winner,icon_id=color_candidates[0];verified=True
+       print('Sage crystal color fallback:',G[winner][0]['name'],round(best,3),round(margin,3),flush=True)
      status='trial_counted' if kind=='exact' and verb=='획득' and price else 'review'
      if kind in ('fuzzy','attribute') and verified and winner is not None:
       group=G[winner]
