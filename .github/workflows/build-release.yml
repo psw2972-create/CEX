@@ -2,7 +2,7 @@ name: CEX build and release
 on:
   push:
     branches: [main]
-    paths: ['CEX.cs', 'CEX.ico', 'engine.py', 'hanja_v3.onnx', '.github/workflows/build-release.yml']
+    paths: ['CEX.cs', 'CEX.ico', 'CEX.manifest', 'engine.py', 'hanja_v3.onnx', '.github/workflows/build-release.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -64,7 +64,7 @@ jobs:
           Invoke-WebRequest ($base+'packages/pretendard/dist/public/static/alternative/Pretendard-SemiBold.ttf') -OutFile Pretendard-SemiBold.ttf
           Invoke-WebRequest ($base+'LICENSE') -OutFile Pretendard-LICENSE.txt
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /win32icon:CEX.ico /out:CUCKOO.exe /resource:payload.zip,CEX.payload.zip /resource:Pretendard-SemiBold.ttf,CUCKOO.Pretendard.ttf /resource:Pretendard-LICENSE.txt,CUCKOO.Pretendard.LICENSE /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll CEX.cs
+          & $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /win32icon:CEX.ico /win32manifest:CEX.manifest /out:CUCKOO.exe /resource:payload.zip,CEX.payload.zip /resource:Pretendard-SemiBold.ttf,CUCKOO.Pretendard.ttf /resource:Pretendard-LICENSE.txt,CUCKOO.Pretendard.LICENSE /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll CEX.cs
           if ($LASTEXITCODE -ne 0 -or !(Test-Path CUCKOO.exe)) { throw 'Compilation failed' }
           if ((Get-Item CUCKOO.exe).Length -lt (Get-Item payload.zip).Length) { throw 'Package unexpectedly small' }
           "CEX_VERSION=$version" >> $env:GITHUB_ENV
