@@ -73,6 +73,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Rename-Item CUCKOO.exe CUCKOO-hotkey-debug.exe
-          gh release create v0.6.30-hotkey2 CUCKOO-hotkey-debug.exe --target $env:GITHUB_SHA --title "Hotkey diagnostic" --prerelease --latest=false
+          Rename-Item CUCKOO.exe CUCKOO-hotkey-test.exe
+          gh release create v0.6.30-hotkey3 CUCKOO-hotkey-test.exe --target $env:GITHUB_SHA --title "Hotkey diagnostic" --prerelease --latest=false
           if ($LASTEXITCODE -ne 0) { throw 'Diagnostic release failed' }
