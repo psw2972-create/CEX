@@ -150,7 +150,7 @@ class Reader:
   self.session=ort.InferenceSession(str(P/'rec.onnx'),sess_options=opt,providers=['CPUExecutionProvider'])
   self.input=self.session.get_inputs()[0];self.h=self.input.shape[2] if isinstance(self.input.shape[2],int) else 48
   self.chars=(P/'dict.txt').read_text(encoding='utf-8-sig').splitlines()
-  self.cache=collections.OrderedDict();self.numeric_cache=collections.OrderedDict();self.numeric_hits=0;self.calls=0;self.hits=0;self.seconds=0
+  self.spans=collections.OrderedDict();self.cache=collections.OrderedDict();self.numeric_cache=collections.OrderedDict();self.numeric_hits=0;self.calls=0;self.hits=0;self.seconds=0
  def read(self,im):
   w=max(32,min(1600,round(im.shape[1]*self.h/im.shape[0])))
   im=cv2.resize(im,(w,self.h),interpolation=cv2.INTER_CUBIC)
@@ -176,12 +176,20 @@ class Reader:
    if i and i!=last:out.append(chars[i])
    last=i
   result=''.join(out);self.cache[key]=result
+  spans=[];i=0
+  while i<len(ids):
+   j=i+1
+   while j<len(ids) and ids[j]==ids[i]:j+=1
+   if ids[i]:spans.extend([(i/len(ids),j/len(ids))]*len(chars[ids[i]]))
+   i=j
+  self.spans[key]=(result,spans)
+  if len(self.spans)>1024:self.spans.popitem(last=False)
   if re.fullmatch(r'[0-9,. +%\-]+',result) and any(c.isdigit() for c in result):
    self.numeric_cache[nk]=(im.copy(),result)
    if len(self.numeric_cache)>128:self.numeric_cache.popitem(last=False)
   if len(self.cache)>1024:self.cache.popitem(last=False)
   return result
-def lines(crop):
+def lines(crop, include_raw=False):
  lo=crop.min(2).astype(np.float32);hi=crop.max(2).astype(np.float32)
  light=np.clip(lo-np.maximum(0,hi*.7-lo),0,255).astype(np.uint8)
  top=cv2.morphologyEx(light,cv2.MORPH_TOPHAT,np.ones((5,5),np.uint8))
@@ -194,7 +202,7 @@ def lines(crop):
   x0=max(0,x-3);y0=max(0,y-2);x1=min(crop.shape[1],x+w+3);y1=min(crop.shape[0],y+h+2)
   row=light[y0:y1,x0:x1];bg=cv2.GaussianBlur(row,(9,9),0)
   ink=np.clip((row.astype(float)-.65*bg-15)*2.4,0,255).astype(np.uint8)
-  boxes.append((y,255-ink))
+  boxes.append((y,255-ink,crop[y0:y1,x0:x1]) if include_raw else (y,255-ink))
  return sorted(boxes,key=lambda a:a[0])
 def valid_slot(roi):
  h,w=roi.shape[:2]
@@ -524,18 +532,70 @@ class BufferedCapture:
  def release(self):self.stop.set();self.thread.join(3)
  def __getattr__(self,name):return getattr(self.cap,name)
 
-def recognize_row(reader,im,names,families):
+def recognize_row(reader,im,names,families,return_image=False):
  text=reader.read(im)
  parsed=messages(text)
  if parsed and all(resolve(raw,names,families)[1] in ('exact','excluded_notice') and verb=='획득' for raw,qty,verb in parsed):
-  return text
+  return (text,im) if return_image else text
  variants=[cv2.threshold(im,0,255,cv2.THRESH_BINARY+cv2.THRESH_OTSU)[1],
            cv2.createCLAHE(clipLimit=2.0,tileGridSize=(8,2)).apply(im),
            cv2.adaptiveThreshold(im,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY,11,5)]
  candidates=[text]+[reader.read(v) for v in variants]
  def quality(txt):
   return sum({'exact':5,'excluded_notice':5,'attribute':3,'fuzzy':2}.get(resolve(raw,names,families)[1],0)+(verb=='획득') for raw,qty,verb in messages(txt))
- return max(candidates,key=lambda txt:(quality(txt),candidates.count(txt)))
+ best=max(candidates,key=lambda txt:(quality(txt),candidates.count(txt)))
+ return (best,([im]+variants)[candidates.index(best)]) if return_image else best
+
+
+HANJA_LABELS=('土','水','火','雷','風','OTHER')
+HANJA_PICKUP=re.compile(r'\[([^\[\]()]+)\(([^()\[\]])\)\]\s*\d{1,4}\s*[개매게]\s*를\s*(?:획득|확득|획특|획독)')
+class HanjaV3:
+ def __init__(self):
+  self.net=None;self.disabled=False;self.cache=collections.OrderedDict()
+ def classify(self,raw,a,b):
+  if self.disabled:return None
+  try:
+   if self.net is None:self.net=cv2.dnn.readNetFromONNX(str(P/'hanja_v3.onnx'))
+   center=(a+b)/2;side=max(raw.shape[0],b-a+4);scores=[]
+   for dx in (-1,0,1):
+    l=int(center-side/2+dx);r=int(center+side/2+dx)
+    if l<0 or r>raw.shape[1]:return None
+    patch=raw[:,l:r]
+    if min(patch.shape[:2])<5:return None
+    self.net.setInput(cv2.dnn.blobFromImage(patch,1/255.,(32,32),swapRB=False))
+    z=self.net.forward().reshape(-1)
+    if len(z)!=6 or not np.isfinite(z).all():return None
+    prob=np.exp(z-z.max());scores.append(prob/prob.sum())
+   scores=np.array(scores);k=int(scores.mean(0).argmax())
+   if k!=5 and float(scores[:,k].min())>=.95 and np.all(scores.argmax(1)==k):return HANJA_LABELS[k]
+  except Exception as exc:
+   self.disabled=True;print('Hanja V3 disabled:',repr(exc),flush=True)
+  return None
+ def recover(self,reader,text,im,raw,names,families):
+  # Only a localized, invalid single-character suffix in a complete pickup message.
+  matches=[m for m in HANJA_PICKUP.finditer(text) if m[2] not in HANJA_LABELS[:5]]
+  if not matches:return {}
+  w=max(32,min(1600,round(im.shape[1]*reader.h/im.shape[0])))
+  resized=cv2.resize(im,(w,reader.h),interpolation=cv2.INTER_CUBIC)
+  fixed=reader.input.shape[3]
+  if isinstance(fixed,int):resized=cv2.resize(resized,(fixed,reader.h))
+  key=hashlib.sha256(resized.tobytes()+str(resized.shape).encode()).digest()
+  entry=reader.spans.get(key)
+  if entry is None or entry[0]!=text:return {}
+  spans=entry[1];result={}
+  for m in matches:
+   original=norm(m[1]+'('+m[2]+')');rows,kind=resolve(original,names,families)
+   if kind!='attribute' or m.start(2)>=len(spans):continue
+   a,b=spans[m.start(2)];a*=raw.shape[1];b*=raw.shape[1]
+   ck=(hashlib.sha256(raw.tobytes()).digest(),raw.shape,a,b)
+   if ck not in self.cache:
+    self.cache[ck]=self.classify(raw,a,b)
+    if len(self.cache)>512:self.cache.popitem(last=False)
+   label=self.cache[ck]
+   if label is None:continue
+   eligible=[r for r in rows if (suffix:=ELEMENT_SUFFIX.fullmatch(norm(r['name']))) and suffix[2]==label]
+   if len(eligible)==1:result[original]=eligible[0]['name']
+  return result
 
 def backfill_attribute(records, counts, tracks, family_key, confirmed_name):
  changed=0
@@ -556,7 +616,7 @@ def main():
  cv2.setNumThreads(1)
  p=argparse.ArgumentParser();p.add_argument('video',nargs='?');p.add_argument('--live',action='store_true');p.add_argument('--output',default='results_v19');p.add_argument('--limit',type=float,default=0);p.add_argument('--no-ocr',action='store_true');p.add_argument('--bridge',action='store_true');a=p.parse_args()
  out=pathlib.Path(a.output);out.mkdir(exist_ok=True,parents=True)
- started=time.perf_counter();reader=None if a.no_ocr else Reader();names=database();families=element_families(names);T,M,G=load();tracker=IconTracker();tracks=[];next_id=0
+ started=time.perf_counter();reader=None if a.no_ocr else Reader();names=database();families=element_families(names);T,M,G=load();tracker=IconTracker();hanja=HanjaV3();tracks=[];next_id=0
  lookup=collections.defaultdict(list)
  for i,group in enumerate(G):
   for item in group:lookup[norm(item['name'])].append(i)
@@ -606,19 +666,20 @@ def main():
     icons=tracker.observe(frame,t)
     for icon in icons:
      if not icon['claimed'] and icon['id'] not in pending and icon['id'] not in finished and icon.get('observations',0)>=3:pending[icon['id']]=(t,icon['crop'].copy(),frame[7:105,300:725].copy())
-    for y,im in lines(crop):
+    for y,im,raw_image in lines(crop,include_raw=True):
      row_count+=1
      if not a.live and row_count<=100:cv2.imencode('.png',im)[1].tofile(str(out/f'row_{row_count:04d}.png'))
      if reader is None:continue
      try:
-      text=recognize_row(reader,im,names,families)
+      text,selected_image=recognize_row(reader,im,names,families,return_image=True)
+      restored=hanja.recover(reader,text,selected_image,raw_image,names,families)
       w.writerow([round(t,2),y,text])
      except Exception:
       traceback.print_exc();continue
      for raw,qty,verb in messages(text):
       rows,kind=resolve(raw,names,families);name=rows[0]['name'] if rows and kind!='attribute' else raw
       if kind=='excluded_notice':name=re.sub(r'\(?(?:거래[불물]가|어래불가)(?:\)|키|기)?$','',norm(raw))+'(거래불가)' 
-      current.append((name,qty,kind,verb,value(rows),y,rows,raw))
+      current.append((name,qty,kind,verb,value(rows),y,rows,raw,restored.get(norm(raw))))
     visible={(name,qty) for name,qty,*_ in current}
     paused,changed=pause_state()
     if a.bridge and a.live and cap.frame_wall<changed:paused=True
@@ -635,7 +696,7 @@ def main():
      tracks=[];pending.clear()
     tracks=[q for q in tracks if t-q['last']<=2.5]
     used=set()
-    for name,qty,kind,verb,price,y,rows,raw in current:
+    for name,qty,kind,verb,price,y,rows,raw,hanja_name in current:
      candidates=[q for q in tracks if q['id'] not in used and (q['name']==name or ((kind=='attribute' or q.get('kind')=='attribute') and family_key_for(q['name'])==family_key_for(name))) and q['qty']==qty]
      if not candidates and rows:
       ids={str(r['id']) for r in rows}
@@ -702,6 +763,8 @@ def main():
        confirmed=allowed.get(str(G[winner][0]['id']))
       exact=[r for r in rows if norm(r['name'])==norm(raw) or (family_key=='고대인장' and norm(r['name']).split('(')[0]==norm(raw))]
       if len(exact)==1 and confirmed is None:confirmed=exact[0]
+      if confirmed is None and hanja_name:
+       confirmed=next((r for r in rows if r['name']==hanja_name),None)
       if confirmed:
        name=confirmed['name'];kind='attribute_confirmed'
        if not paused:attribute_memory[family_key]=name
@@ -733,6 +796,11 @@ def main():
         name='현자의원석 (미확정)';price=0;status='review';kind='attribute_unresolved'
       if kind=='attribute_confirmed' and not paused:attribute_memory[family_key]=name
       print('SAGE DEBUG',repr(raw),qty,kind,status,'templates',len(idx),'score',round(best,3),'margin',round(margin,3),'price',price,flush=True)
+     if kind in ('attribute','attribute_unresolved') and hanja_name and verb=='획득' and not (verified and winner is not None and len(G[winner])==1):
+      restored_rows=[r for r in rows if r['name']==hanja_name]
+      if len(restored_rows)==1:
+       name=hanja_name;price=value(restored_rows);status='trial_counted' if price else 'unpriced';kind='attribute_confirmed'
+       if not paused:attribute_memory[family_key]=name
      now_paused,changed=pause_state()
      if paused or now_paused or (a.bridge and a.live and cap.frame_wall<changed):status='paused'
      if verified and status=='trial_counted':
