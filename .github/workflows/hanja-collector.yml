@@ -1,0 +1,40 @@
+name: Hanja sample collector build
+on:
+  push:
+    branches: [dev-v0.6.27-hanja]
+    paths: ['hanja_collector.py', '.github/workflows/hanja-collector.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build standalone collector
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install pyinstaller==6.11.1 numpy==1.26.4 opencv-python==4.10.0.84 pillow==11.0.0 onnxruntime==1.20.1 mss psutil windows-capture
+          if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
+          gh release download package-base-v0.6.20 --pattern recovered_payload.zip --output payload.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Payload download failed' }
+          python -c "import zipfile; z=zipfile.ZipFile('payload.zip'); [z.extract(n) for n in ('rec.onnx','dict.txt')]"
+          if ($LASTEXITCODE -ne 0) { throw 'Extract failed' }
+          python -m py_compile hanja_collector.py engine.py
+          if ($LASTEXITCODE -ne 0) { throw 'Syntax check failed' }
+          python -c "import engine; engine.Reader(); import hanja_collector; print('Import and OCR model smoke test OK')"
+          if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed' }
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name CUCKOO-Hanja-Collector --add-data 'rec.onnx;.' --add-data 'dict.txt;.' --collect-all onnxruntime --collect-all windows_capture --hidden-import mss.windows hanja_collector.py
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path dist/CUCKOO-Hanja-Collector.exe)) { throw 'Build failed' }
+      - name: Publish separate collector
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create hanja-collector-v1 dist/CUCKOO-Hanja-Collector.exe --target $env:GITHUB_SHA --title "CUCKOO Hanja Collector v1" --notes "Opt-in local pickup-row collection. Stop and export ZIP manually. Separate from regular updates." --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Release failed' }
