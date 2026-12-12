@@ -2,7 +2,7 @@ name: CEX build and release
 on:
   push:
     branches: [main]
-    paths: ['CEX.cs', 'CEX.ico']
+    paths: ['CEX.cs', 'CEX.ico', 'engine.py', 'hanja_v3.onnx', '.github/workflows/build-release.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -23,6 +23,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -m pip install pyinstaller==6.11.1 numpy==1.26.4 opencv-python==4.10.0.84 pillow==11.0.0 onnxruntime==1.20.1 mss psutil windows-capture
           if ($LASTEXITCODE -ne 0) { throw 'Worker dependencies failed' }
+          python -c "import cv2; cv2.dnn.readNetFromONNX('hanja_v3.onnx')"
+          if ($LASTEXITCODE -ne 0) { throw 'Hanja model validation failed' }
           python -m py_compile engine.py
           if ($LASTEXITCODE -ne 0) { throw 'Engine syntax check failed' }
           python -m PyInstaller --noconfirm --clean --onefile --name worker --collect-all onnxruntime --collect-all windows_capture --hidden-import mss.windows engine.py
@@ -54,6 +56,9 @@ jobs:
           try {
             $zip.GetEntry('worker.exe').Delete()
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path dist/worker.exe).Path, 'worker.exe') | Out-Null
+            if ($zip.GetEntry('hanja_v3.onnx')) { $zip.GetEntry('hanja_v3.onnx').Delete() }
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path hanja_v3.onnx).Path, 'hanja_v3.onnx') | Out-Null
+            if (!$zip.GetEntry('hanja_v3.onnx')) { throw 'Hanja model missing from payload' }
           } finally { $zip.Dispose() }
           $base = 'https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/'
           Invoke-WebRequest ($base+'packages/pretendard/dist/public/static/alternative/Pretendard-SemiBold.ttf') -OutFile Pretendard-SemiBold.ttf
