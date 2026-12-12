@@ -14,6 +14,21 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build OCR worker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install pyinstaller==6.11.1 numpy==1.26.4 opencv-python==4.10.0.84 pillow==11.0.0 onnxruntime==1.20.1 mss psutil windows-capture
+          if ($LASTEXITCODE -ne 0) { throw 'Worker dependencies failed' }
+          python -m py_compile engine.py
+          if ($LASTEXITCODE -ne 0) { throw 'Engine syntax check failed' }
+          python -m PyInstaller --noconfirm --clean --onefile --name worker --collect-all onnxruntime --collect-all windows_capture --hidden-import mss.windows engine.py
+          if ($LASTEXITCODE -ne 0) { throw 'Worker build failed' }
+          & .\dist\worker.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'Worker smoke test failed' }
       - name: Compile and validate version
         shell: pwsh
         env:
@@ -34,6 +49,11 @@ jobs:
             foreach ($name in @('worker.exe','rec.onnx','dict.txt','catalog.json','CEX_DB_Final_v1.0.zip')) {
               if (!$zip.GetEntry($name)) { throw "Missing payload entry: $name" }
             }
+          } finally { $zip.Dispose() }
+          $zip = [IO.Compression.ZipFile]::Open((Resolve-Path payload.zip).Path, [IO.Compression.ZipArchiveMode]::Update)
+          try {
+            $zip.GetEntry('worker.exe').Delete()
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path dist/worker.exe).Path, 'worker.exe') | Out-Null
           } finally { $zip.Dispose() }
           $base = 'https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/'
           Invoke-WebRequest ($base+'packages/pretendard/dist/public/static/alternative/Pretendard-SemiBold.ttf') -OutFile Pretendard-SemiBold.ttf
