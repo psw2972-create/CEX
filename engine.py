@@ -98,6 +98,8 @@ def resolve(name,names,families=None):
  stem=family_key_for(k)
  # All elemental suffixes, including apparently correct OCR, require artwork.
  # A bare stem is eligible only when it is not itself an exact non-element item.
+ if stem in ('현자의원석','현자의원식') and '현자의원석' in families:
+  return families['현자의원석'],'sage_merged'
  if stem in families:
   return families[stem],'attribute'
  if stem=='현자의원식' and '현자의원석' in families:
@@ -616,7 +618,7 @@ def main():
      except Exception:
       traceback.print_exc();continue
      for raw,qty,verb in messages(text):
-      rows,kind=resolve(raw,names,families);name=rows[0]['name'] if rows and kind!='attribute' else raw
+      rows,kind=resolve(raw,names,families);name='현자의원석' if kind=='sage_merged' else (rows[0]['name'] if rows and kind!='attribute' else raw)
       if kind=='excluded_notice':name=re.sub(r'\(?(?:거래[불물]가|어래불가)(?:\)|키|기)?$','',norm(raw))+'(거래불가)' 
       current.append((name,qty,kind,verb,value(rows),y,rows,raw))
     visible={(name,qty) for name,qty,*_ in current}
@@ -650,12 +652,10 @@ def main():
       q=dict(id=next_id,name=name,qty=qty,y=y,last=t,first=t);tracks.append(q)
      q['checked']=t;q['kind']=kind;q['candidate_ids']=[str(r['id']) for r in rows]
      family_key=family_key_for(raw) if kind=='attribute' else None
-     sage=kind=='attribute' and bool(rows) and all(family_key_for(r['name'])=='현자의원석' for r in rows)
-     if sage:family_key='현자의원석'
      same_price=kind=='attribute' and equal_family(rows)
      best=0.;icon_id='';margin=0.;winner=None
      idx=sorted({i for row in rows for i in lookup.get(norm(row['name']),[])})
-     if idx and not (kind=='exact' and len(rows)==1 and '주술비법' in norm(name)):
+     if kind!='sage_merged' and idx and not (kind=='exact' and len(rows)==1 and '주술비법' in norm(name)):
       for icon in icons:
        if icon['claimed']:continue
        key=tuple(idx)
@@ -719,20 +719,8 @@ def main():
       status='excluded'
      if kind=='exact' and verb=='획득' and len(rows)==1 and not price and '거래불가' not in norm(name):
       status='unpriced'
-     if sage and verb=='획득':
-      exact_sage=[r for r in rows if norm(r['name'])==norm(raw)]
-      if len(exact_sage)==1:
-       candidate=exact_sage[0]['name']
-       if q.get('sage_ocr')==candidate:q['sage_hits']=q.get('sage_hits',0)+1
-       else:q['sage_ocr']=candidate;q['sage_hits']=1
-      else:q['sage_hits']=0
-      if status!='trial_counted':
-       if len(exact_sage)==1 and q.get('sage_hits',0)>=2 and not verified:
-        name=exact_sage[0]['name'];price=value(exact_sage);status='trial_counted' if price else 'unpriced';kind='attribute_confirmed'
-       else:
-        name='현자의원석 (미확정)';price=0;status='review';kind='attribute_unresolved'
-      if kind=='attribute_confirmed' and not paused:attribute_memory[family_key]=name
-      print('SAGE DEBUG',repr(raw),qty,kind,status,'templates',len(idx),'score',round(best,3),'margin',round(margin,3),'price',price,flush=True)
+     if kind=='sage_merged' and verb=='획득':
+      status='trial_counted' if price else 'unpriced'
      now_paused,changed=pause_state()
      if paused or now_paused or (a.bridge and a.live and cap.frame_wall<changed):status='paused'
      if verified and status=='trial_counted':
@@ -748,7 +736,7 @@ def main():
       if old is not None:recovered+=1
      if status=='excluded':excluded[name]+=qty
      record=[round(q['first'],2),name,qty,status,subtotal,q['id'],icon_id,round(best,3),round(margin,3),round(t,2),raw,kind]
-     if old is None or status!='review' or best>old[7] or (sage and old[1]!='현자의원석 (미확정)'):records[q['id']]=record
+     if old is None or status!='review' or best>old[7]:records[q['id']]=record
      if status=='review':snapshot(f'review_{q["id"]}',crop[max(0,y-3):min(crop.shape[0],y+24)])
      print(t,name,status,flush=True)
     for icon in icons:
