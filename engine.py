@@ -31,27 +31,7 @@ def load():
    groups.append([by[str(i)] for i in g['candidate_ids'] if str(i) in by]); templates.append(cv2.resize(rgb,(32,32)).astype('float32')/255); masks.append(cv2.resize(alpha,(32,32)))
  return np.array(templates),np.array(masks),groups
 
-def rank(roi,T,M):
- q=cv2.resize(roi,(32,32)).astype('float32')/255
- # Foreground-weighted RGB error plus edge error; retain small background penalty.
- w=.12+.88*M; d=np.abs(T-q).mean(3); color=(d*w).sum((1,2))/w.sum((1,2));
- edge=(np.abs(np.diff(T,axis=2)-np.diff(q,axis=1)).mean(3)*w[:,:,1:]).sum((1,2))/w[:,:,1:].sum((1,2)); score=1-(.75*color+.25*edge); order=np.argsort(score)[-5:][::-1];return [(int(i),float(score[i])) for i in order]
 
-def slots(frame):
- # Four-sided frame evidence, not just two horizontal gold bands.
- g=cv2.cvtColor(frame[:105],cv2.COLOR_BGR2GRAY).astype('float32')
- dx=np.abs(np.diff(g,axis=1)); dy=np.abs(np.diff(g,axis=0))
- hits=[]
- for x in range(300,686):
-  if x+85>=1024:break
-  top=dy[9:17,x+5:x+80].max(0); bottom=dy[88:97,x+5:x+80].max(0)
-  left=dx[18:87,x:x+5].max(1); right=dx[18:87,x+80:x+85].max(1)
-  scores=[float((v>17).mean()) for v in (top,bottom,left,right)]
-  if min(scores)>.72: hits.append((sum(scores),x))
- chosen=[]
- for _,x in sorted(hits,reverse=True):
-  if all(abs(x-y)>70 for y in chosen):chosen.append(x)
- return sorted(chosen)
 
 def database():
  with zipfile.ZipFile(P/'CEX_DB_Final_v1.0.zip') as z:
@@ -149,7 +129,7 @@ class Reader:
   opt=ort.SessionOptions();opt.intra_op_num_threads=1;opt.inter_op_num_threads=1
   self.session=ort.InferenceSession(str(P/'rec.onnx'),sess_options=opt,providers=['CPUExecutionProvider'])
   self.input=self.session.get_inputs()[0];self.h=self.input.shape[2] if isinstance(self.input.shape[2],int) else 48
-  self.chars=(P/'dict.txt').read_text(encoding='utf-8-sig').splitlines()
+  self.chars=(P/'dict.txt').read_text(encoding='utf-8-sig').splitlines();self.labels=['']+self.chars;self.labels_space=self.labels+[' ']
   self.spans=collections.OrderedDict();self.cache=collections.OrderedDict();self.numeric_cache=collections.OrderedDict();self.numeric_hits=0;self.calls=0;self.hits=0;self.seconds=0
  def read(self,im):
   w=max(32,min(1600,round(im.shape[1]*self.h/im.shape[0])))
@@ -168,8 +148,7 @@ class Reader:
     self.numeric_hits+=1;self.numeric_cache.move_to_end(nk);return old[1]
   x=np.repeat(im[None,None,:,:],3,axis=1).astype(np.float32)/127.5-1
   start=time.perf_counter();y=self.session.run(None,{self.input.name:x})[0][0];self.seconds+=time.perf_counter()-start;self.calls+=1
-  chars=['']+self.chars
-  if y.shape[-1]==len(chars)+1:chars+=[' ']
+  chars=self.labels_space if y.shape[-1]==len(self.labels)+1 else self.labels
   if y.shape[-1]!=len(chars):raise RuntimeError(f'Dictionary mismatch {y.shape[-1]} vs {len(chars)}')
   ids=y.argmax(-1);last=0;out=[]
   for i in ids:
@@ -260,7 +239,7 @@ def artwork_scores(roi,T,M,idx):
    for dy in (-6,-3,0,3,6):
     x=(roi.shape[1]-side)//2+dx;y=(roi.shape[0]-side)//2+dy
     q=cv2.resize(roi[y:y+side,x:x+side],(32,32)).astype(np.float32)/255
-    err=(np.abs(T[idx]-q).mean(3)*weights).sum((1,2))/den
+    err=(np.abs(ref-q).mean(3)*weights).sum((1,2))/den
     qg=q.mean(2)
     dxerr=(np.abs(gx-np.diff(qg,axis=1))*wx).sum((1,2))/ex
     dyerr=(np.abs(gy-np.diff(qg,axis=0))*wy).sum((1,2))/ey
@@ -295,10 +274,13 @@ def sage_color_scores(roi,T,M,idx):
 
 class IconTracker:
  def __init__(self):
-  self.active=[];self.history=[];self.seq=0;self.last=-100;self.pending_slots=[]
+  self.active=[];self.history=[];self.seq=0;self.last=-100;self.pending_slots=[];self.slot_image=None;self.slot_boxes=[]
  def observe(self,frame,t):
   current=[]
-  for x,y,size in detect_slots(frame):
+  slot_image=frame[:105,300:725]
+  if self.slot_image is None or not np.array_equal(slot_image,self.slot_image):
+   self.slot_boxes=detect_slots(frame);self.slot_image=slot_image.copy()
+  for x,y,size in self.slot_boxes:
    roi=frame[y:y+size,x:x+size].copy()
    if roi.size:
     center=roi[size//4:3*size//4,size//4:3*size//4]
@@ -500,7 +482,7 @@ class LiveCapture:
 class BufferedCapture:
  def __init__(self,target):
   self.q=queue.Queue(maxsize=45);self.stop=threading.Event();self.ready=threading.Event()
-  self.error=None;self.cap=None;self.elapsed=0
+  self.error=None;self.cap=None;self.elapsed=0;self.output_frame=np.zeros((768,1024,3),np.uint8)
   self.thread=threading.Thread(target=self.run,args=(target,),daemon=True);self.thread.start()
   if not self.ready.wait(20):raise RuntimeError("Capture startup timeout")
   if self.error:raise self.error
@@ -525,8 +507,8 @@ class BufferedCapture:
   return True
  def retrieve(self):
   if self.frame is None:return False,None
-  frame=np.zeros((768,1024,3),np.uint8);frame[:200]=self.frame
-  return True,frame
+  self.output_frame[:200]=self.frame
+  return True,self.output_frame
  def report(self,*args):self.cap.report(*args)
  def metrics(self):return self.cap.metrics()
  def release(self):self.stop.set();self.thread.join(3)
@@ -597,21 +579,6 @@ class HanjaV3:
    if len(eligible)==1:result[original]=eligible[0]['name']
   return result
 
-def backfill_attribute(records, counts, tracks, family_key, confirmed_name):
- changed=0
- for rid, record in records.items():
-  if record[3]!='trial_counted' or record[11]!='attribute_unresolved' or norm(record[1])!=family_key:
-   continue
-  old=record[1];qty=record[2]
-  counts[old]-=qty
-  if not counts[old]:del counts[old]
-  counts[confirmed_name]+=qty
-  record[1]=confirmed_name;record[11]='attribute_backfilled'
-  for q in tracks:
-   if q['id']==rid:q['name']=confirmed_name
-  changed+=1
- return changed
-
 def retry_pickup(reader,im,names,families):
  # Independent preprocessing, never invent quantity or elemental suffix.
  enlarged=cv2.resize(im,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC)
@@ -657,7 +624,7 @@ def main():
   state=json.loads((out/'live.json').read_text(encoding='utf-8'))
   baseline={r['name']:r for r in state['items']};total=state['total']
   restart_rows={tuple(r) for r in state.get('visible',[])}
- diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();visual=[];visual_id=0;retry_budget_at=-100
+ diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();last_payload=None;last_heartbeat=-100;records_revision=0;aggregate_revision=-1;aggregate_items=[];visual=[];visual_id=0;retry_budget_at=-100
  def snapshot(key,img):
   if key not in saved and len(saved)<300 and (key.startswith('review_') or len(saved)<240):
    ok,buf=cv2.imencode('.png',img)
@@ -667,7 +634,7 @@ def main():
   try:
    while cap.grab():
     n+=1
-    if a.bridge:(out/"heartbeat.txt").touch()
+    if a.bridge and time.monotonic()-last_heartbeat>=1:(out/"heartbeat.txt").touch();last_heartbeat=time.monotonic()
     t=cap.elapsed if a.live else n/fps
     if a.limit and t>a.limit:break
     if n%step:continue
@@ -677,7 +644,7 @@ def main():
       if n%60==0:print(f"Waiting for capture: frames={cap.frames}, skipped={cap.skipped}, target={cap.capture_hwnd}",flush=True)
       continue
      break
-    frame=cv2.resize(frame,(1024,768));crop=frame[66:200,:460];current=[];observed=[]
+    frame=frame if frame.shape[:2]==(768,1024) else cv2.resize(frame,(1024,768));crop=frame[66:200,:460];current=[];observed=[]
     icons=tracker.observe(frame,t)
     for icon in icons:
      if not icon['claimed'] and icon['id'] not in pending and icon['id'] not in finished and icon.get('observations',0)>=3:pending[icon['id']]=(t,icon['crop'].copy(),frame[7:105,300:725].copy())
@@ -751,7 +718,7 @@ def main():
       status='trial_counted' if price else 'unpriced'
       if not price and not rows[0].get('include_profit'):continue
       next_id+=1;events+=1;recovered+=1;subtotal=qty*price
-      records[next_id]=[round(v['last'],2),name,qty,status,subtotal,next_id,'',0.,0.,round(t,2),name,'frame_recovered']
+      records[next_id]=[round(v['last'],2),name,qty,status,subtotal,next_id,'',0.,0.,round(t,2),name,'frame_recovered'];records_revision+=1
       if subtotal:total+=subtotal;counts[name]+=qty
      visual=visual[-80:]
     tracks=[q for q in tracks if t-q['last']<=2.5]
@@ -855,7 +822,6 @@ def main():
        else:
         name='현자의원석 (미확정)';price=0;status='review';kind='attribute_unresolved'
       if kind=='attribute_confirmed' and not paused:attribute_memory[family_key]=name
-      print('SAGE DEBUG',repr(raw),qty,kind,status,'templates',len(idx),'score',round(best,3),'margin',round(margin,3),'price',price,flush=True)
      if kind in ('attribute','attribute_unresolved') and hanja_name and verb=='획득' and not (verified and winner is not None and len(G[winner])==1):
       restored_rows=[r for r in rows if r['name']==hanja_name]
       if len(restored_rows)==1:
@@ -876,7 +842,7 @@ def main():
       if old is not None:recovered+=1
      if status=='excluded':excluded[name]+=qty
      record=[round(q['first'],2),name,qty,status,subtotal,q['id'],icon_id,round(best,3),round(margin,3),round(t,2),raw,kind]
-     if old is None or status!='review' or best>old[7] or (sage and old[1]!='현자의원석 (미확정)'):records[q['id']]=record
+     if old is None or status!='review' or best>old[7] or (sage and old[1]!='현자의원석 (미확정)'):records[q['id']]=record;records_revision+=1
      if status=='review':snapshot(f'review_{q["id"]}',crop[max(0,y-3):min(crop.shape[0],y+24)])
      print(t,name,status,flush=True)
     for icon in icons:
@@ -886,15 +852,20 @@ def main():
       snapshot(f'unclaimed_{iid}_{at:.2f}_icon',art);snapshot(f'unclaimed_{iid}_{at:.2f}_screen',screen);pending.pop(iid,None);finished.add(iid)
     if a.bridge:
      if True:
-      sums=collections.Counter({k:v["subtotal"] for k,v in baseline.items()}); quantities=collections.Counter({k:v["quantity"] for k,v in baseline.items()})
-      for r in records.values():
-       if r[3] in ('trial_counted','unpriced') or (r[3]=='review' and r[1]=='현자의원석 (미확정)'):
-        sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
-      tmp=out/'live.tmp'
-      tmp.write_text(json.dumps(dict(total=total,visible=list(visible),items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]),ensure_ascii=False),encoding='utf-8')
-      try:os.replace(tmp,out/'live.json')
-      except PermissionError:pass
-    if a.bridge:(out/"heartbeat.txt").touch()
+      if aggregate_revision!=records_revision:
+       sums=collections.Counter({k:v["subtotal"] for k,v in baseline.items()}); quantities=collections.Counter({k:v["quantity"] for k,v in baseline.items()})
+       for r in records.values():
+        if r[3] in ('trial_counted','unpriced') or (r[3]=='review' and r[1]=='현자의원석 (미확정)'):
+         sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
+       tmp=out/'live.tmp'
+       aggregate_items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]
+       aggregate_revision=records_revision
+      payload=json.dumps(dict(total=total,visible=sorted(visible),items=aggregate_items),ensure_ascii=False)
+      if payload!=last_payload:
+       tmp.write_text(payload,encoding='utf-8')
+       try:os.replace(tmp,out/'live.json');last_payload=payload
+       except PermissionError:pass
+    if a.bridge and time.monotonic()-last_heartbeat>=1:(out/"heartbeat.txt").touch();last_heartbeat=time.monotonic()
     if a.live:cap.report(total,counts,events)
     elif n%(step*60)==0:print('Scanning',round(t,1),'rows',row_count,flush=True)
   except KeyboardInterrupt:
