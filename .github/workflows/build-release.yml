@@ -73,6 +73,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Rename-Item CUCKOO.exe CUCKOO-optimize-test2.exe
-          gh release create v0.6.33-test2 CUCKOO-optimize-test2.exe --target $env:GITHUB_SHA --title "Optimization test" --prerelease --latest=false
+          Rename-Item CUCKOO.exe CUCKOO-optimize-test3.exe
+          gh release create v0.6.33-test3 CUCKOO-optimize-test3.exe --target $env:GITHUB_SHA --title "Optimization test" --prerelease --latest=false
           if ($LASTEXITCODE -ne 0) { throw 'Diagnostic release failed' }

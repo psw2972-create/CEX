@@ -129,7 +129,7 @@ class Reader:
   opt=ort.SessionOptions();opt.intra_op_num_threads=1;opt.inter_op_num_threads=1
   self.session=ort.InferenceSession(str(P/'rec.onnx'),sess_options=opt,providers=['CPUExecutionProvider'])
   self.input=self.session.get_inputs()[0];self.h=self.input.shape[2] if isinstance(self.input.shape[2],int) else 48
-  self.chars=(P/'dict.txt').read_text(encoding='utf-8-sig').splitlines()
+  self.chars=(P/'dict.txt').read_text(encoding='utf-8-sig').splitlines();self.labels=['']+self.chars;self.labels_space=self.labels+[' ']
   self.spans=collections.OrderedDict();self.cache=collections.OrderedDict();self.numeric_cache=collections.OrderedDict();self.numeric_hits=0;self.calls=0;self.hits=0;self.seconds=0
  def read(self,im):
   w=max(32,min(1600,round(im.shape[1]*self.h/im.shape[0])))
@@ -148,8 +148,7 @@ class Reader:
     self.numeric_hits+=1;self.numeric_cache.move_to_end(nk);return old[1]
   x=np.repeat(im[None,None,:,:],3,axis=1).astype(np.float32)/127.5-1
   start=time.perf_counter();y=self.session.run(None,{self.input.name:x})[0][0];self.seconds+=time.perf_counter()-start;self.calls+=1
-  chars=['']+self.chars
-  if y.shape[-1]==len(chars)+1:chars+=[' ']
+  chars=self.labels_space if y.shape[-1]==len(self.labels)+1 else self.labels
   if y.shape[-1]!=len(chars):raise RuntimeError(f'Dictionary mismatch {y.shape[-1]} vs {len(chars)}')
   ids=y.argmax(-1);last=0;out=[]
   for i in ids:
@@ -240,7 +239,7 @@ def artwork_scores(roi,T,M,idx):
    for dy in (-6,-3,0,3,6):
     x=(roi.shape[1]-side)//2+dx;y=(roi.shape[0]-side)//2+dy
     q=cv2.resize(roi[y:y+side,x:x+side],(32,32)).astype(np.float32)/255
-    err=(np.abs(T[idx]-q).mean(3)*weights).sum((1,2))/den
+    err=(np.abs(ref-q).mean(3)*weights).sum((1,2))/den
     qg=q.mean(2)
     dxerr=(np.abs(gx-np.diff(qg,axis=1))*wx).sum((1,2))/ex
     dyerr=(np.abs(gy-np.diff(qg,axis=0))*wy).sum((1,2))/ey
@@ -483,7 +482,7 @@ class LiveCapture:
 class BufferedCapture:
  def __init__(self,target):
   self.q=queue.Queue(maxsize=45);self.stop=threading.Event();self.ready=threading.Event()
-  self.error=None;self.cap=None;self.elapsed=0
+  self.error=None;self.cap=None;self.elapsed=0;self.output_frame=np.zeros((768,1024,3),np.uint8)
   self.thread=threading.Thread(target=self.run,args=(target,),daemon=True);self.thread.start()
   if not self.ready.wait(20):raise RuntimeError("Capture startup timeout")
   if self.error:raise self.error
@@ -508,8 +507,8 @@ class BufferedCapture:
   return True
  def retrieve(self):
   if self.frame is None:return False,None
-  frame=np.zeros((768,1024,3),np.uint8);frame[:200]=self.frame
-  return True,frame
+  self.output_frame[:200]=self.frame
+  return True,self.output_frame
  def report(self,*args):self.cap.report(*args)
  def metrics(self):return self.cap.metrics()
  def release(self):self.stop.set();self.thread.join(3)
@@ -625,7 +624,7 @@ def main():
   state=json.loads((out/'live.json').read_text(encoding='utf-8'))
   baseline={r['name']:r for r in state['items']};total=state['total']
   restart_rows={tuple(r) for r in state.get('visible',[])}
- diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();last_payload=None;records_revision=0;aggregate_revision=-1;aggregate_items=[];visual=[];visual_id=0;retry_budget_at=-100
+ diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();last_payload=None;last_heartbeat=-100;records_revision=0;aggregate_revision=-1;aggregate_items=[];visual=[];visual_id=0;retry_budget_at=-100
  def snapshot(key,img):
   if key not in saved and len(saved)<300 and (key.startswith('review_') or len(saved)<240):
    ok,buf=cv2.imencode('.png',img)
@@ -635,7 +634,7 @@ def main():
   try:
    while cap.grab():
     n+=1
-    if a.bridge:(out/"heartbeat.txt").touch()
+    if a.bridge and time.monotonic()-last_heartbeat>=1:(out/"heartbeat.txt").touch();last_heartbeat=time.monotonic()
     t=cap.elapsed if a.live else n/fps
     if a.limit and t>a.limit:break
     if n%step:continue
@@ -866,7 +865,7 @@ def main():
        tmp.write_text(payload,encoding='utf-8')
        try:os.replace(tmp,out/'live.json');last_payload=payload
        except PermissionError:pass
-    if a.bridge:(out/"heartbeat.txt").touch()
+    if a.bridge and time.monotonic()-last_heartbeat>=1:(out/"heartbeat.txt").touch();last_heartbeat=time.monotonic()
     if a.live:cap.report(total,counts,events)
     elif n%(step*60)==0:print('Scanning',round(t,1),'rows',row_count,flush=True)
   except KeyboardInterrupt:
