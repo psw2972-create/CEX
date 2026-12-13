@@ -275,10 +275,13 @@ def sage_color_scores(roi,T,M,idx):
 
 class IconTracker:
  def __init__(self):
-  self.active=[];self.history=[];self.seq=0;self.last=-100;self.pending_slots=[]
+  self.active=[];self.history=[];self.seq=0;self.last=-100;self.pending_slots=[];self.slot_image=None;self.slot_boxes=[]
  def observe(self,frame,t):
   current=[]
-  for x,y,size in detect_slots(frame):
+  slot_image=frame[:105,300:725]
+  if self.slot_image is None or not np.array_equal(slot_image,self.slot_image):
+   self.slot_boxes=detect_slots(frame);self.slot_image=slot_image.copy()
+  for x,y,size in self.slot_boxes:
    roi=frame[y:y+size,x:x+size].copy()
    if roi.size:
     center=roi[size//4:3*size//4,size//4:3*size//4]
@@ -622,7 +625,7 @@ def main():
   state=json.loads((out/'live.json').read_text(encoding='utf-8'))
   baseline={r['name']:r for r in state['items']};total=state['total']
   restart_rows={tuple(r) for r in state.get('visible',[])}
- diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();last_payload=None;visual=[];visual_id=0;retry_budget_at=-100
+ diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();last_payload=None;records_revision=0;aggregate_revision=-1;aggregate_items=[];visual=[];visual_id=0;retry_budget_at=-100
  def snapshot(key,img):
   if key not in saved and len(saved)<300 and (key.startswith('review_') or len(saved)<240):
    ok,buf=cv2.imencode('.png',img)
@@ -716,7 +719,7 @@ def main():
       status='trial_counted' if price else 'unpriced'
       if not price and not rows[0].get('include_profit'):continue
       next_id+=1;events+=1;recovered+=1;subtotal=qty*price
-      records[next_id]=[round(v['last'],2),name,qty,status,subtotal,next_id,'',0.,0.,round(t,2),name,'frame_recovered']
+      records[next_id]=[round(v['last'],2),name,qty,status,subtotal,next_id,'',0.,0.,round(t,2),name,'frame_recovered'];records_revision+=1
       if subtotal:total+=subtotal;counts[name]+=qty
      visual=visual[-80:]
     tracks=[q for q in tracks if t-q['last']<=2.5]
@@ -840,7 +843,7 @@ def main():
       if old is not None:recovered+=1
      if status=='excluded':excluded[name]+=qty
      record=[round(q['first'],2),name,qty,status,subtotal,q['id'],icon_id,round(best,3),round(margin,3),round(t,2),raw,kind]
-     if old is None or status!='review' or best>old[7] or (sage and old[1]!='현자의원석 (미확정)'):records[q['id']]=record
+     if old is None or status!='review' or best>old[7] or (sage and old[1]!='현자의원석 (미확정)'):records[q['id']]=record;records_revision+=1
      if status=='review':snapshot(f'review_{q["id"]}',crop[max(0,y-3):min(crop.shape[0],y+24)])
      print(t,name,status,flush=True)
     for icon in icons:
@@ -850,12 +853,15 @@ def main():
       snapshot(f'unclaimed_{iid}_{at:.2f}_icon',art);snapshot(f'unclaimed_{iid}_{at:.2f}_screen',screen);pending.pop(iid,None);finished.add(iid)
     if a.bridge:
      if True:
-      sums=collections.Counter({k:v["subtotal"] for k,v in baseline.items()}); quantities=collections.Counter({k:v["quantity"] for k,v in baseline.items()})
-      for r in records.values():
-       if r[3] in ('trial_counted','unpriced') or (r[3]=='review' and r[1]=='현자의원석 (미확정)'):
-        sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
-      tmp=out/'live.tmp'
-      payload=json.dumps(dict(total=total,visible=sorted(visible),items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]),ensure_ascii=False)
+      if aggregate_revision!=records_revision:
+       sums=collections.Counter({k:v["subtotal"] for k,v in baseline.items()}); quantities=collections.Counter({k:v["quantity"] for k,v in baseline.items()})
+       for r in records.values():
+        if r[3] in ('trial_counted','unpriced') or (r[3]=='review' and r[1]=='현자의원석 (미확정)'):
+         sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
+       tmp=out/'live.tmp'
+       aggregate_items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]
+       aggregate_revision=records_revision
+      payload=json.dumps(dict(total=total,visible=sorted(visible),items=aggregate_items),ensure_ascii=False)
       if payload!=last_payload:
        tmp.write_text(payload,encoding='utf-8')
        try:os.replace(tmp,out/'live.json');last_payload=payload
