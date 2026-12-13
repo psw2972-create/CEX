@@ -31,27 +31,7 @@ def load():
    groups.append([by[str(i)] for i in g['candidate_ids'] if str(i) in by]); templates.append(cv2.resize(rgb,(32,32)).astype('float32')/255); masks.append(cv2.resize(alpha,(32,32)))
  return np.array(templates),np.array(masks),groups
 
-def rank(roi,T,M):
- q=cv2.resize(roi,(32,32)).astype('float32')/255
- # Foreground-weighted RGB error plus edge error; retain small background penalty.
- w=.12+.88*M; d=np.abs(T-q).mean(3); color=(d*w).sum((1,2))/w.sum((1,2));
- edge=(np.abs(np.diff(T,axis=2)-np.diff(q,axis=1)).mean(3)*w[:,:,1:]).sum((1,2))/w[:,:,1:].sum((1,2)); score=1-(.75*color+.25*edge); order=np.argsort(score)[-5:][::-1];return [(int(i),float(score[i])) for i in order]
 
-def slots(frame):
- # Four-sided frame evidence, not just two horizontal gold bands.
- g=cv2.cvtColor(frame[:105],cv2.COLOR_BGR2GRAY).astype('float32')
- dx=np.abs(np.diff(g,axis=1)); dy=np.abs(np.diff(g,axis=0))
- hits=[]
- for x in range(300,686):
-  if x+85>=1024:break
-  top=dy[9:17,x+5:x+80].max(0); bottom=dy[88:97,x+5:x+80].max(0)
-  left=dx[18:87,x:x+5].max(1); right=dx[18:87,x+80:x+85].max(1)
-  scores=[float((v>17).mean()) for v in (top,bottom,left,right)]
-  if min(scores)>.72: hits.append((sum(scores),x))
- chosen=[]
- for _,x in sorted(hits,reverse=True):
-  if all(abs(x-y)>70 for y in chosen):chosen.append(x)
- return sorted(chosen)
 
 def database():
  with zipfile.ZipFile(P/'CEX_DB_Final_v1.0.zip') as z:
@@ -597,21 +577,6 @@ class HanjaV3:
    if len(eligible)==1:result[original]=eligible[0]['name']
   return result
 
-def backfill_attribute(records, counts, tracks, family_key, confirmed_name):
- changed=0
- for rid, record in records.items():
-  if record[3]!='trial_counted' or record[11]!='attribute_unresolved' or norm(record[1])!=family_key:
-   continue
-  old=record[1];qty=record[2]
-  counts[old]-=qty
-  if not counts[old]:del counts[old]
-  counts[confirmed_name]+=qty
-  record[1]=confirmed_name;record[11]='attribute_backfilled'
-  for q in tracks:
-   if q['id']==rid:q['name']=confirmed_name
-  changed+=1
- return changed
-
 def retry_pickup(reader,im,names,families):
  # Independent preprocessing, never invent quantity or elemental suffix.
  enlarged=cv2.resize(im,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC)
@@ -657,7 +622,7 @@ def main():
   state=json.loads((out/'live.json').read_text(encoding='utf-8'))
   baseline={r['name']:r for r in state['items']};total=state['total']
   restart_rows={tuple(r) for r in state.get('visible',[])}
- diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();visual=[];visual_id=0;retry_budget_at=-100
+ diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();last_payload=None;visual=[];visual_id=0;retry_budget_at=-100
  def snapshot(key,img):
   if key not in saved and len(saved)<300 and (key.startswith('review_') or len(saved)<240):
    ok,buf=cv2.imencode('.png',img)
@@ -677,7 +642,7 @@ def main():
       if n%60==0:print(f"Waiting for capture: frames={cap.frames}, skipped={cap.skipped}, target={cap.capture_hwnd}",flush=True)
       continue
      break
-    frame=cv2.resize(frame,(1024,768));crop=frame[66:200,:460];current=[];observed=[]
+    frame=frame if frame.shape[:2]==(768,1024) else cv2.resize(frame,(1024,768));crop=frame[66:200,:460];current=[];observed=[]
     icons=tracker.observe(frame,t)
     for icon in icons:
      if not icon['claimed'] and icon['id'] not in pending and icon['id'] not in finished and icon.get('observations',0)>=3:pending[icon['id']]=(t,icon['crop'].copy(),frame[7:105,300:725].copy())
@@ -855,7 +820,6 @@ def main():
        else:
         name='현자의원석 (미확정)';price=0;status='review';kind='attribute_unresolved'
       if kind=='attribute_confirmed' and not paused:attribute_memory[family_key]=name
-      print('SAGE DEBUG',repr(raw),qty,kind,status,'templates',len(idx),'score',round(best,3),'margin',round(margin,3),'price',price,flush=True)
      if kind in ('attribute','attribute_unresolved') and hanja_name and verb=='획득' and not (verified and winner is not None and len(G[winner])==1):
       restored_rows=[r for r in rows if r['name']==hanja_name]
       if len(restored_rows)==1:
@@ -891,9 +855,11 @@ def main():
        if r[3] in ('trial_counted','unpriced') or (r[3]=='review' and r[1]=='현자의원석 (미확정)'):
         sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
       tmp=out/'live.tmp'
-      tmp.write_text(json.dumps(dict(total=total,visible=list(visible),items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]),ensure_ascii=False),encoding='utf-8')
-      try:os.replace(tmp,out/'live.json')
-      except PermissionError:pass
+      payload=json.dumps(dict(total=total,visible=sorted(visible),items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]),ensure_ascii=False)
+      if payload!=last_payload:
+       tmp.write_text(payload,encoding='utf-8')
+       try:os.replace(tmp,out/'live.json');last_payload=payload
+       except PermissionError:pass
     if a.bridge:(out/"heartbeat.txt").touch()
     if a.live:cap.report(total,counts,events)
     elif n%(step*60)==0:print('Scanning',round(t,1),'rows',row_count,flush=True)
