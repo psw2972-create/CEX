@@ -15,6 +15,12 @@ for stream in (sys.stdout,sys.stderr):
 P=pathlib.Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
 
 def norm(s): return re.sub(r'\s+','',unicodedata.normalize('NFKC',s))
+RELIC_NAMES={norm(n) for n in ["미확인 유물(고려)(거래불가)","미확인 유물(광려산)(거래불가)","천계의 미확인 유물(거래불가)","천계의 미확인 유물(火)(거래불가)","천계의 미확인 유물(水)(거래불가)","천계의 미확인 유물(風)(거래불가)","천계의 미확인 유물(雷)(거래불가)"]}
+def relic_prices(rows):
+ for r in rows:
+  if norm(r['name']) in RELIC_NAMES:r.update(include_profit=True,profit_price=2000000)
+ return rows
+
 def template(im):
  rgb=im[:,:,:3].copy(); alpha=im[:,:,3].astype(np.float32)/255
  if alpha.min()>.95:
@@ -25,7 +31,7 @@ def template(im):
 def load():
  groups=[]; templates=[]; masks=[]
  with zipfile.ZipFile(P/'CEX_DB_Final_v1.0.zip') as z:
-  rows=json.loads(z.read('items.json')); by={str(r['id']):r for r in rows}
+  rows=relic_prices(json.loads(z.read('items.json'))); by={str(r['id']):r for r in rows}
   for g in json.loads(z.read('image-index.json')):
    im=np.array(Image.open(BytesIO(z.read(g['image_file']))).convert('RGBA')); rgb,alpha=template(im)
    groups.append([by[str(i)] for i in g['candidate_ids'] if str(i) in by]); templates.append(cv2.resize(rgb,(32,32)).astype('float32')/255); masks.append(cv2.resize(alpha,(32,32)))
@@ -35,7 +41,7 @@ def load():
 
 def database():
  with zipfile.ZipFile(P/'CEX_DB_Final_v1.0.zip') as z:
-  rows=json.loads(z.read('items.json')); by={str(r['id']):r for r in rows}; names=collections.defaultdict(list)
+  rows=relic_prices(json.loads(z.read('items.json'))); by={str(r['id']):r for r in rows}; names=collections.defaultdict(list)
   for r in rows: names[norm(r['name'])].append(r)
   for a in json.loads(z.read('aliases.json')):
    r=by.get(str(a['target_id']))
