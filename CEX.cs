@@ -126,7 +126,7 @@ public class CEX : Form {
  IntPtr trackedGame=IntPtr.Zero;
  Stopwatch huntTime=new Stopwatch(); bool huntStarted=false; long idleSince=-1;
 
- int measuredBattles=0; double totalBattleSeconds=0; long battleStart=-1,lastBattleFrame=-1; bool battleInterrupted=false;
+ int measuredBattles=0; double totalBattleSeconds=0; long battleStart=-1,lastBattleFrame=-1,gaugeLostAt=-1; bool battleInterrupted=false;
  string AverageText(){return measuredBattles==0?"--":Math.Round(totalBattleSeconds/measuredBattles,MidpointRounding.AwayFromZero).ToString("0")+"초";}
  static readonly int[,] BattleSamples=new int[,] {{82,38,60,34,11},{82,43,89,54,16},{82,48,23,8,0},{82,53,118,94,14},{82,58,34,14,0},{87,38,71,45,22},{87,43,186,155,46},{87,48,92,84,0},{87,53,53,16,0},{87,58,128,96,54},{92,38,53,29,3},{92,43,178,165,17},{92,48,20,5,0},{92,53,29,1,0},{92,58,56,39,0},{97,38,48,27,0},{97,43,175,150,50},{97,48,20,0,9},{97,53,72,48,11},{97,58,65,48,9},{102,38,12,3,0},{102,43,36,19,0},{102,48,44,22,0},{102,53,204,157,64},{102,58,0,4,0},{107,38,61,22,19},{107,43,53,18,0},{107,48,78,34,8},{107,53,62,16,0},{107,58,20,0,0},{112,38,221,226,183},{112,43,209,188,163},{112,48,211,198,166},{112,53,219,192,160},{112,58,210,188,141},{117,38,45,52,107},{117,43,4,65,145},{117,48,5,11,32},{117,53,109,170,243},{117,58,0,11,78},{122,38,0,23,81},{122,43,90,192,226},{122,48,88,203,239},{122,53,80,160,211},{122,58,68,171,223},{127,38,1,29,83},{127,43,122,209,246},{127,48,0,15,81},{127,53,42,105,166},{127,58,84,161,213},{132,38,53,89,161},{132,43,96,214,227},{132,48,39,123,204},{132,53,17,105,178},{132,58,7,75,159},{137,38,0,0,25},{137,43,0,0,8},{137,48,0,34,105},{137,53,78,180,235},{137,58,0,4,13},{142,38,21,12,0},{142,43,17,0,0},{142,48,22,0,0},{142,53,26,0,0},{142,58,18,0,0},{147,38,69,37,5},{147,43,51,33,0},{147,48,51,33,0},{147,53,49,31,0},{147,58,53,34,0},{152,38,67,41,29},{152,43,125,75,58},{152,48,48,26,6},{152,53,153,111,89},{152,58,32,8,0},{157,38,41,10,0},{157,43,157,133,82},{157,48,90,51,19},{157,53,41,11,0},{157,58,190,147,130},{162,38,39,9,0},{162,43,174,140,97},{162,48,36,14,0},{162,53,121,91,63},{162,58,168,141,107},{167,38,84,53,41},{167,43,184,156,118},{167,48,80,56,34},{167,53,134,101,76},{167,58,28,15,0},{172,38,27,0,1},{172,43,31,14,0},{172,48,91,60,37},{172,53,139,103,81},{172,58,4,0,0}};
  bool BattleClockVisible(IntPtr h,PT pt,double sx,double sy){
@@ -167,18 +167,19 @@ public class CEX : Form {
   if(opacitySettings!=null)opacitySettings.Invalidate();
  }
  long now=uptime.ElapsedMilliseconds;
- if(field){battleStart=-1;lastBattleFrame=-1;battleInterrupted=false;resultLatched=false;return;}
- if(result){lastResultSeen=now;if(!resultLatched){resultLatched=true;if(battleStart>=0&&!battleInterrupted){totalBattleSeconds+=(now-battleStart)/1000.0;measuredBattles++;}if(battleStart>=0&&!countedByResult&&!logicalBaseClient){battles++;countedByResult=true;pendingBattle=false;missingTime.Reset();idleSince=now;Log("Battle counted by result");}battleStart=-1;lastBattleFrame=-1;}return;}
- if(clock&&resultLatched&&lastResultSeen>=0&&now-lastResultSeen>1500){resultLatched=false;countedByResult=false;} if(clock&&!resultLatched){if(battleStart<0){battleStart=now;battleInterrupted=false;countedByResult=false;BeginHunt();}lastBattleFrame=now;}
+ if(field){gaugeLostAt=-1;battleStart=-1;lastBattleFrame=-1;battleInterrupted=false;resultLatched=false;return;}
+ if(!result&&fieldSeen&&gaugeLostAt<0)gaugeLostAt=now;
+ if(result){lastResultSeen=now;if(!resultLatched){resultLatched=true;if(battleStart>=0&&!battleInterrupted){double elapsed=(now-battleStart)/1000.0;totalBattleSeconds+=elapsed;measuredBattles++;Log("Battle measured: "+elapsed.ToString("F2")+"s; samples="+measuredBattles+"; count="+battles);}if(battleStart>=0&&!countedByResult&&!logicalBaseClient){battles++;countedByResult=true;pendingBattle=false;missingTime.Reset();idleSince=now;Log("Battle counted by result");}battleStart=-1;lastBattleFrame=-1;gaugeLostAt=-1;}return;}
+ if(clock&&resultLatched&&lastResultSeen>=0&&now-lastResultSeen>1500){resultLatched=false;countedByResult=false;} if(clock&&!resultLatched){if(battleStart<0){battleStart=(gaugeLostAt>=0&&now-gaugeLostAt<=15000)?gaugeLostAt:now;Log("Battle start: backfill="+(now-battleStart)+"ms");battleInterrupted=false;countedByResult=false;BeginHunt();}lastBattleFrame=now;}
  }
  void PauseHunt(){huntTime.Stop();idleSince=-1;SyncDropPause();}
  void BeginHunt(){huntStarted=true;huntTime.Start();idleSince=-1;SyncDropPause();}
  void UpdateHunt(){if(huntTime.IsRunning && idleSince>=0 && uptime.ElapsedMilliseconds-idleSince>=60000){PauseHunt();if(opacitySettings!=null)opacitySettings.Invalidate();}}
  string HuntText(){TimeSpan t=HuntElapsed;return string.Format("{0:00}:{1:00}:{2:00}",(long)t.TotalHours,t.Minutes,t.Seconds);}
 
- void InterruptCount(){countedByResult=false;lastResultSeen=-1;resultLatched=false;battleStart=-1;lastBattleFrame=-1;missingTime.Reset();pendingBattle=false;fieldSeen=false;PauseHunt();}
+ void InterruptCount(){gaugeLostAt=-1;countedByResult=false;lastResultSeen=-1;resultLatched=false;battleStart=-1;lastBattleFrame=-1;missingTime.Reset();pendingBattle=false;fieldSeen=false;PauseHunt();}
  // Unknown screen is not a battle. Keep the clock running for the normal grace period.
- void CaptureUnavailable(){resumeClockFrames=0;if(battleStart>=0)battleInterrupted=true;missingTime.Reset();fieldSeen=false;if(huntTime.IsRunning && idleSince<0)idleSince=uptime.ElapsedMilliseconds;Hold();}
+ void CaptureUnavailable(){gaugeLostAt=-1;resumeClockFrames=0;if(battleStart>=0)battleInterrupted=true;missingTime.Reset();fieldSeen=false;if(huntTime.IsRunning && idleSince<0)idleSince=uptime.ElapsedMilliseconds;Hold();}
  void ObserveGauge(bool found){if(paused){if(pauseWaitForEnd)return;if(found){fieldSeen=true;missingTime.Reset();return;}if(!fieldSeen)return;if(!missingTime.IsRunning)missingTime.Start();if(missingTime.ElapsedMilliseconds<1000)return;SetManualPause(false);pendingBattle=true;BeginHunt();if(opacitySettings!=null)opacitySettings.Invalidate();return;}
  if(!found){if(pendingBattle){BeginHunt();return;}if(fieldSeen){if(!missingTime.IsRunning)missingTime.Start();if(missingTime.ElapsedMilliseconds>=1000&&!pendingBattle){pendingBattle=true;BeginHunt();}}return;}
  if(pendingBattle || (fieldSeen && missingTime.IsRunning && missingTime.ElapsedMilliseconds>=1000)){if(!countedByResult)battles++;if(!pendingBattle)BeginHunt();pendingBattle=false;if(huntTime.IsRunning)idleSince=uptime.ElapsedMilliseconds;}
@@ -186,10 +187,10 @@ public class CEX : Form {
  }
  static void Log(string message){try{string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CUCKOO","Logs");Directory.CreateDirectory(folder);File.AppendAllText(Path.Combine(folder,"runtime.log"),DateTime.Now.ToString("s")+" "+message+Environment.NewLine);}catch{}}
  [STAThread] public static void Main(string[] args){if(CexUpdate.Apply(args))return;try{using(var mutex=new System.Threading.Mutex(false,"Local\\CEX_Overlay")){if(!mutex.WaitOne(0))return; try{MigrateSettings();CexUpdate.Cleanup(args);PreparePackage();EnableDpiAwareness();Application.EnableVisualStyles();Application.Run(new CEX());}finally{mutex.ReleaseMutex();}}}catch(Exception ex){Log(ex.ToString());MessageBox.Show(ex.Message,"CUCKOO startup error");}}
- public CEX(){Text="CUCKOO v0.6.36";TopMost=true;ShowInTaskbar=false;Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ClientSize=new Size(1024,98);BackColor=Color.FromArgb(32,32,32);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
+ public CEX(){Text="CUCKOO v0.6.37";TopMost=true;ShowInTaskbar=false;Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ClientSize=new Size(1024,98);BackColor=Color.FromArgb(32,32,32);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
  ResizeOverlay(Width, GetScale(IntPtr.Zero));
  LoadOpacity();LoadPrefs();
- tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v0.6.36";tray.Visible=true;
+ tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v0.6.37";tray.Visible=true;
  tray.MouseUp+=(a,b)=>{if(b.Button==MouseButtons.Right)OpenTray();};
  tray.MouseDoubleClick+=(a,b)=>{if(b.Button==MouseButtons.Left)OpenOpacitySettings();};
  LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
@@ -253,7 +254,7 @@ public class CEX : Form {
  public TrayPopup(CEX o):base(o,260,259){var w=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(Math.Max(w.Left,Math.Min(Cursor.Position.X-Width,w.Right-Width)),Math.Max(w.Top,Math.Min(Cursor.Position.Y-Height,w.Bottom-Height)));}
  Rectangle Item(int i){return new Rectangle(8,i==2?195:76+i*53,244,48);}
  int Hit(Point p){p=Logical(p);for(int i=0;i<3;i++)if(Item(i).Contains(p))return i;return -1;}
- protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Txt(g,"CUCKOO",16,Ink,20,23,true);Right(g,"v0.6.36",12,Muted,240,25);Line(g,66,8,252);Line(g,186,8,252);
+ protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Txt(g,"CUCKOO",16,Ink,20,23,true);Right(g,"v0.6.37",12,Muted,240,25);Line(g,66,8,252);Line(g,186,8,252);
  string[] labels={owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시","설정 · 드랍기록","CUCKOO 완전 종료"};
  for(int i=0;i<3;i++){var r=Item(i);Color itemInk=i==2?Color.FromArgb(239,119,119):Ink;if(hover==i)Fill(g,r,i==2?Color.FromArgb(65,40,44):PanelColor);int y=r.Y+24;using(var p=new Pen(itemInk,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;
  if(i==0){g.DrawEllipse(p,20,y-6,16,12);g.DrawEllipse(p,25,y-3,6,6);if(owner.overlayEnabled)g.DrawLine(p,19,y-9,37,y+9);}
@@ -281,7 +282,7 @@ public class CEX : Form {
  Image Img(string name){string p;Image im;if(!paths.TryGetValue(Norm(name),out p)){foreach(string suffix in new[]{"(土)","(水)","(火)","(風)","(雷)"})if(paths.TryGetValue(Norm(name)+suffix,out p))break;if(p==null)return null;}if(images.TryGetValue(p,out im))return im;try{using(var src=Image.FromFile(Path.Combine(CEX.PackageRoot,"thumbs",p)))im=new Bitmap(src);images[p]=im;return im;}catch{return null;}}
  void Section(Graphics g,int y,int h,string title){Fill(g,new Rectangle(24,y,472,h),owner.lightTheme?Color.FromArgb(241,240,236):Color.FromArgb(30,33,37),12);Fill(g,new Rectangle(32,y+10,4,17),Accent,4);Txt(g,title,16,Ink,43,y+7,true);}
  void Choice(Graphics g,Rectangle r,string t,bool sel){Fill(g,r,sel?Selected:PanelColor);Center(g,t,r,sel?Accent:Ink);}
- protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Fill(g,new Rectangle(24,22,46,46),Selected);using(var p=new Pen(Accent,2)){for(int i=0;i<3;i++){int y=34+i*10;g.DrawLine(p,35,y,59,y);g.DrawEllipse(p,39+i%2*9,y-3,6,6);}}Txt(g,"CUCKOO 설정",22,Ink,82,21,true);Txt(g,"v0.6.36",13,Muted,83,50);using(var p=new Pen(owner.overlayEnabled?Accent:Muted,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawEllipse(p,386,32,22,14);g.DrawEllipse(p,394,36,6,6);if(!owner.overlayEnabled)g.DrawLine(p,385,29,409,49);}using(var p=new Pen(Color.FromArgb(224,119,119),1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,431,32,449,32);g.DrawLine(p,437,29,443,29);g.DrawRectangle(p,434,32,12,15);g.DrawLine(p,438,36,438,43);g.DrawLine(p,442,36,442,43);}using(var p=new Pen(Muted,2)){g.DrawLine(p,478,32,490,44);g.DrawLine(p,490,32,478,44);}
+ protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Fill(g,new Rectangle(24,22,46,46),Selected);using(var p=new Pen(Accent,2)){for(int i=0;i<3;i++){int y=34+i*10;g.DrawLine(p,35,y,59,y);g.DrawEllipse(p,39+i%2*9,y-3,6,6);}}Txt(g,"CUCKOO 설정",22,Ink,82,21,true);Txt(g,"v0.6.37",13,Muted,83,50);using(var p=new Pen(owner.overlayEnabled?Accent:Muted,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawEllipse(p,386,32,22,14);g.DrawEllipse(p,394,36,6,6);if(!owner.overlayEnabled)g.DrawLine(p,385,29,409,49);}using(var p=new Pen(Color.FromArgb(224,119,119),1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,431,32,449,32);g.DrawLine(p,437,29,443,29);g.DrawRectangle(p,434,32,12,15);g.DrawLine(p,438,36,438,43);g.DrawLine(p,442,36,442,43);}using(var p=new Pen(Muted,2)){g.DrawLine(p,478,32,490,44);g.DrawLine(p,490,32,478,44);}
  using(var pen=new Pen(Muted,1.6f)){g.DrawRectangle(pen,298,32,23,15);for(int i=0;i<4;i++)g.DrawLine(pen,302+i*5,36,302+i*5,39);g.DrawLine(pen,303,43,316,43);}using(var b=new SolidBrush(owner.MeasurementPaused()?owner.Gold():Accent)){if(owner.MeasurementPaused()){g.FillRectangle(b,342,30,5,19);g.FillRectangle(b,351,30,5,19);}else g.FillPolygon(b,new[]{new Point(342,29),new Point(342,49),new Point(358,39)});}
  Choice(g,new Rectangle(24,88,150,42),"일반 설정",tab==0);Choice(g,new Rectangle(185,88,150,42),"드랍 기록",tab==1);Choice(g,new Rectangle(346,88,150,42),"가격 설정",tab==2);
  editHits.Clear();if(tab==2){shownPrices.Clear();foreach(var n in owner.catalog.Keys)if(Norm(n).IndexOf(Norm(search.Text),StringComparison.OrdinalIgnoreCase)>=0)shownPrices.Add(n);shownPrices.Sort();scroll=Math.Max(0,Math.Min(scroll,Math.Max(0,shownPrices.Count*64-512)));var st=g.Save();g.SetClip(new Rectangle(24,200,472,512));int y=200-scroll;foreach(var n in shownPrices){if(y+60>200&&y<712){long v;bool c=owner.prices.TryGetValue(n,out v);if(!c)v=owner.catalog[n];Fill(g,new Rectangle(24,y,472,60),PanelColor);Txt(g,n,15,Ink,36,y+5,true);Txt(g,"단가 "+v.ToString("N0")+"냥",13,c?Accent:Muted,36,y+30);Right(g,"✎",20,c?Accent:Muted,480,y+15);editHits[new Rectangle(24,Math.Max(200,y),472,Math.Min(712,y+60)-Math.Max(200,y))]=new DropItem{name=n,quantity=1,subtotal=v};}y+=64;}g.Restore(st);Txt(g,"검색 결과 "+shownPrices.Count+"종",12,Muted,24,734);return;}
@@ -332,7 +333,7 @@ public class CEX : Form {
  static Font FitFont(Graphics g,string value,float width,float size){while(size>8){var f=new Font("Malgun Gothic",size,FontStyle.Bold,GraphicsUnit.Pixel);if(g.MeasureString(value,f).Width<=width)return f;f.Dispose();size-=0.5f;}return new Font("Malgun Gothic",8,FontStyle.Bold,GraphicsUnit.Pixel);}
  static void DrawRight(Graphics g,string text,Font f,Brush b,int right,int y){using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Far;g.DrawString(text,f,b,new PointF(right,y),fmt);}}
  protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);var g=e.Graphics;g.ScaleTransform(uiScale,uiScale);int logicalWidth=(int)Math.Floor(ClientSize.Width/uiScale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
- using(var vf=LabelFont(14))using(var vb=new SolidBrush(lightTheme?Color.FromArgb(65,68,72):Color.FromArgb(220,224,230)))g.DrawString("v0.6.36",vf,vb,12,2);
+ using(var vf=LabelFont(14))using(var vb=new SolidBrush(lightTheme?Color.FromArgb(65,68,72):Color.FromArgb(220,224,230)))g.DrawString("v0.6.37",vf,vb,12,2);
  Color tone=hasValue?Tone():Color.FromArgb(180,184,190);
  string[] labels={"포만감","사냥 시간","평균 전투 시간","전투 횟수","누적 금액","시간당 금액"};
  string[] vals={hasValue?Math.Round(ratio*4000).ToString("N0"):"--",HuntText(),AverageText(),battles.ToString("N0")+"회",Money(dropTotal),hourlyMinute==0?"--":Money(hourly)};
@@ -518,7 +519,7 @@ internal static class CexUpdate {
  public static Download Fetch(){string tmp=null;try{
  System.Net.ServicePointManager.SecurityProtocol=(System.Net.SecurityProtocolType)3072;
  using(var w=new Client()){string j=w.DownloadString(Manifest);var m=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,string>>(j);string v=m["version"],hash=m["sha256"];
- if(!Valid(v)||new Version(v)<=new Version("0.6.36"))return null;
+ if(!Valid(v)||new Version(v)<=new Version("0.6.37"))return null;
  if(!System.Text.RegularExpressions.Regex.IsMatch(hash,"^[a-fA-F0-9]{64}$"))throw new IOException("Invalid hash");
  string exe=Application.ExecutablePath;tmp=Path.Combine(Path.GetDirectoryName(exe),"CEX-update-"+Guid.NewGuid().ToString("N")+".exe");w.DownloadFile(Root+v+"/CUCKOO.exe",tmp);
  if(!Hash(tmp).Equals(hash,StringComparison.OrdinalIgnoreCase))throw new IOException("Update hash mismatch");
