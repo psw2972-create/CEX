@@ -125,11 +125,16 @@ public partial class CEX : Form {
  void ReadDrop(){if(uptime.ElapsedMilliseconds<nextDropRead)return;nextDropRead=uptime.ElapsedMilliseconds+1000;try{if(dropFolder==null)return;if(uptime.ElapsedMilliseconds>=nextWorkerRetry){string hb=Path.Combine(dropFolder,"heartbeat.txt");bool stale=uptime.ElapsedMilliseconds-workerStarted>60000&&(!File.Exists(hb)||DateTime.UtcNow-File.GetLastWriteTimeUtc(hb)>TimeSpan.FromSeconds(60));if(dropWorker==null||dropWorker.HasExited||stale){Log("OCR watchdog restarting worker");StopDrop();LaunchDrop();}}if(dropWorker!=null&&dropWorker.HasExited&&!workerExitLogged){workerExitLogged=true;Log("OCR worker exited: "+dropWorker.ExitCode+" session "+dropFolder);}string p=Path.Combine(dropFolder,"live.json");if(!File.Exists(p))return;string payload=File.ReadAllText(p);if(payload==lastDropJson)return;var state=Json().Deserialize<DropState>(payload);if(state!=null){rawDrop=state;Reprice();lastDropJson=payload;}}catch(Exception e){Log("Drop read: "+e.Message);}}
  readonly BaekchilReminder baekchil = new BaekchilReminder(Path.GetDirectoryName(OpacityPath()));
  bool baekchilEnabled;
- void ShowBaekchilReminder(){
+ long retryBaekchilAt;
+ void PollBaekchil(){
+  if(uptime.ElapsedMilliseconds<retryBaekchilAt)return;
   try {
-   baekchilEnabled = baekchil.Enabled;
-   baekchil.OnStartup(DateTime.Now, text => tray.ShowBalloonTip(5000,"CUCKOO",text,ToolTipIcon.Info));
-  } catch(Exception ex) { Log("Baekchil startup: "+ex.Message); }
+   if(baekchil.Poll(DateTime.Now, text => tray.ShowBalloonTip(5000,"CUCKOO",text,ToolTipIcon.Info)))
+    baekchilEnabled = baekchil.Enabled;
+  } catch(Exception ex) {
+   retryBaekchilAt=uptime.ElapsedMilliseconds+60000;
+   Log("Baekchil reminder: "+ex.Message);
+  }
  }
  void ToggleBaekchil(){
   try {
@@ -295,7 +300,7 @@ public partial class CEX : Form {
  tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v"+CexUpdate.CurrentVersion;tray.Visible=true;
  tray.MouseUp+=(a,b)=>{if(b.Button==MouseButtons.Right)OpenTray();};
  tray.MouseDoubleClick+=(a,b)=>{if(b.Button==MouseButtons.Left)OpenOpacitySettings();};
- LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{ShowBaekchilReminder();Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
+ LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
 
  int opacityPercent=100;
  Form opacitySettings;
@@ -683,7 +688,7 @@ public partial class CEX : Form {
  static bool NeedsClockInset(int clientTop,int outerTop,int areaTop,int overlayHeight){
   return Math.Max(areaTop,outerTop-overlayHeight)+overlayHeight>clientTop;
  }
- void Tick(){try{PollInn();SyncDropPause();ReadDrop();PollUpdate();long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
+ void Tick(){try{PollBaekchil();PollInn();SyncDropPause();ReadDrop();PollUpdate();long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
  UpdateHunt();
  if(!overlayEnabled)Hide();
  IntPtr h=FindGame(); if(h!=trackedGame){pauseWaitForEnd=false;innReader.Reset();InterruptCount();trackedGame=h;PublishTarget(h);hasValue=false;ratio=0;} RECT r; PT pt=new PT();
@@ -729,7 +734,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.2");
+ internal static readonly Version CurrentVersion = new Version("0.7.3");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
@@ -781,7 +786,17 @@ internal sealed class BaekchilReminder {
   }
  }
 
- public void OnStartup(DateTime localTime, Action<string> notify) {
+ // Check only the current local day, including the first tick after sleep.
+ // Keep file I/O off the normal tick and leave failed dispatches retryable.
+ DateTime? checkedDay;
+ public bool Poll(DateTime localTime, Action<string> notify) {
+  DateTime day = localTime.Date;
+  if (checkedDay == day) return false;
+  NotifyIfDue(day, notify);
+  checkedDay = day;
+  return true;
+ }
+ void NotifyIfDue(DateTime localTime, Action<string> notify) {
   if (localTime.DayOfWeek != DayOfWeek.Friday && localTime.DayOfWeek != DayOfWeek.Sunday) return;
   if (!Enabled) return;
   string day = localTime.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
