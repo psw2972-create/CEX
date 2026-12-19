@@ -228,13 +228,68 @@ public class CEX : Form {
  var f=new SettingsWindow(this);opacitySettings=f;f.FormClosed+=(a,b)=>{opacitySettings=null;EnsureClickThrough();};f.Show();EnsureClickThrough();
  }
 
- int displayMask=63; bool lightTheme; bool hideInactive=true; int positionMode; Point freePosition; bool freeSaved, moving; Point dragOffset;
+ static readonly string[] MetricNames={"포만감","사냥 시간","평균 전투 시간","전투 횟수","누적 금액","시간당 금액","주막 임무"};
+ string metricOrder="0123456";
+ bool innAlerts=true;
+ InnTimer inn;
+ readonly InnReader innReader=new InnReader();
+ byte[] innPixels;
+ long nextInnProbe, nextInnPoll;
+ string innText="--:--:--";
+ void PollInn(){
+  long now=uptime.ElapsedMilliseconds;
+  if(now<nextInnPoll)return;
+  nextInnPoll=now+250;
+  try{
+   if(inn==null)inn=new InnTimer(DataFile("inn-timer.txt"));
+   DateTime utc=DateTime.UtcNow;
+   inn.Poll(utc,innAlerts,delegate{tray.ShowBalloonTip(5000,"CUCKOO","주막 임무 완료",ToolTipIcon.Info);});
+   innText=inn.Text(utc);
+  }catch(Exception ex){nextInnPoll=now+10000;Log("Inn timer: "+ex.Message);}
+ }
+ static Bitmap InnRegion(PT pt,RECT r,int x,int y,int width,int height){
+  int w=(int)Math.Round(width*r.R/1024.0),h=(int)Math.Round(height*r.B/768.0);
+  using(var src=new Bitmap(w,h)){
+   using(var g=Graphics.FromImage(src))g.CopyFromScreen(pt.X+(int)Math.Round(x*r.R/1024.0),pt.Y+(int)Math.Round(y*r.B/768.0),0,0,src.Size);
+   if(w==width && h==height)return (Bitmap)src.Clone();
+   return new Bitmap(src,width,height);
+  }
+ }
+ void ScanInn(IntPtr h,PT pt,RECT r){
+  long now=uptime.ElapsedMilliseconds;
+  if(now<nextInnProbe || inn==null)return;
+  nextInnProbe=now+400;
+  if(GetForegroundWindow()!=h){innReader.Reset();return;}
+  try{
+   // Only copy the full panel when its white title on a red strip is present.
+   using(var probe=InnRegion(pt,r,656,100,80,16)){
+    int red=0,white=0;
+    for(int y=0;y<16;y+=2)for(int x=0;x<80;x+=2){
+     var c=probe.GetPixel(x,y);
+     if(c.R-c.G>55)red++;
+     if(c.G>150 && c.B>150)white++;
+    }
+    if(red<65 || white<15){innReader.Reset();return;}
+   }
+   nextInnProbe=now+160;
+   if(innPixels==null)innPixels=new byte[704*448*4];
+   using(var b=InnRegion(pt,r,160,96,704,448)){
+    var data=b.LockBits(new Rectangle(0,0,704,448),System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+    try{Marshal.Copy(data.Scan0,innPixels,0,innPixels.Length);}finally{b.UnlockBits(data);}
+   }
+   int result=innReader.Read(innPixels,now);
+   if(result!=InnReader.Ignore)inn.Observe(result,DateTime.UtcNow);
+  }catch(Exception ex){innReader.Reset();nextInnProbe=now+5000;Log("Inn capture: "+ex.Message);}
+ }
+ int displayMask=127; bool hideInactive=true; int positionMode; Point freePosition; bool freeSaved, moving; Point dragOffset;
  bool CanMove {get{return positionMode==2&&opacitySettings!=null&&!opacitySettings.IsDisposed;}}
- Color Gold(){return lightTheme?Color.FromArgb(145,95,0):Color.FromArgb(239,203,131);}
+ Color Gold(){return Color.FromArgb(239,203,131);}
  string PrefPath(){return Path.Combine(Path.GetDirectoryName(OpacityPath()),"ui.txt");}
- void LoadPrefs(){try{var p=File.ReadAllText(PrefPath()).Split(',');lightTheme=p[0]=="1";positionMode=int.Parse(p[1]);freeSaved=bool.Parse(p[2]);freePosition=new Point(int.Parse(p[3]),int.Parse(p[4]));if(p.Length>5)hideInactive=p[5]!="0";if(p.Length>6){int m;if(int.TryParse(p[6],out m)&&m>0&&m<=63)displayMask=m;}}catch{}if(positionMode!=0&&positionMode!=2)positionMode=0;ApplyTheme();}
- void SavePrefs(){try{Directory.CreateDirectory(Path.GetDirectoryName(PrefPath()));File.WriteAllText(PrefPath(),(lightTheme?"1":"0")+","+positionMode+","+freeSaved+","+freePosition.X+","+freePosition.Y+","+(hideInactive?"1":"0")+","+displayMask);}catch{}}
- void ApplyTheme(){BackColor=lightTheme?Color.FromArgb(248,247,243):Color.FromArgb(32,32,32);Invalidate();}
+ void LoadPrefs(){try{var p=File.ReadAllText(PrefPath()).Split(',');positionMode=int.Parse(p[1]);freeSaved=bool.Parse(p[2]);freePosition=new Point(int.Parse(p[3]),int.Parse(p[4]));if(p.Length>5)hideInactive=p[5]!="0";if(p.Length>6){int m;if(int.TryParse(p[6],out m)&&m>0&&m<=127)displayMask=p.Length>7?m:m|64;}
+ if(p.Length>7 && p[7].Length==7 && Array.TrueForAll("0123456".ToCharArray(),ch=>p[7].IndexOf(ch)>=0))metricOrder=p[7];
+ if(p.Length>8){innAlerts=p[8]!="0";}}catch{}if(positionMode!=0&&positionMode!=2)positionMode=0;Invalidate();}
+ void SavePrefs(){try{Directory.CreateDirectory(Path.GetDirectoryName(PrefPath()));File.WriteAllText(PrefPath(),"0"+","+positionMode+","+freeSaved+","+freePosition.X+","+freePosition.Y+","+(hideInactive?"1":"0")+","+displayMask+","+metricOrder+","+(innAlerts?"1":"0"));}catch{}}
+
  protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(CanMove&&e.Button==MouseButtons.Left){moving=true;dragOffset=e.Location;Capture=true;}}
  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(moving&&CanMove){freePosition=new Point(Cursor.Position.X-dragOffset.X,Cursor.Position.Y-dragOffset.Y);freeSaved=true;Location=freePosition;}}
  protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(moving){moving=false;Capture=false;SavePrefs();}}
@@ -245,13 +300,13 @@ public class CEX : Form {
  void TrayAction(int k){if(k==0){overlayEnabled=!overlayEnabled;if(!overlayEnabled)Hide();else Tick();}else if(k==1)OpenOpacitySettings();else if(k==2){quitting=true;Close();}}
  class Painted:Form{
  protected float scale; protected CEX owner;
- protected Color Ink{get{return owner.lightTheme?Color.FromArgb(35,38,42):Color.FromArgb(240,242,245);}}
- protected Color Muted{get{return owner.lightTheme?Color.FromArgb(90,94,100):Color.FromArgb(166,172,181);}}
- protected Color PanelColor{get{return owner.lightTheme?Color.FromArgb(235,234,229):Color.FromArgb(39,42,48);}}
- protected Color Accent{get{return owner.lightTheme?Color.FromArgb(38,123,72):Color.FromArgb(133,223,155);}}
- protected Color Selected{get{return owner.lightTheme?Color.FromArgb(220,234,222):Color.FromArgb(52,75,60);}}
+ protected Color Ink{get{return Color.FromArgb(240,242,245);}}
+ protected Color Muted{get{return Color.FromArgb(166,172,181);}}
+ protected Color PanelColor{get{return Color.FromArgb(39,42,48);}}
+ protected Color Accent{get{return Color.FromArgb(133,223,155);}}
+ protected Color Selected{get{return Color.FromArgb(52,75,60);}}
  protected Painted(CEX o,int w,int h){owner=o;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;DoubleBuffered=true;KeyPreview=true;var work=Screen.FromPoint(Cursor.Position).WorkingArea;scale=Math.Min(GetScale(o.Handle),Math.Min((work.Width-16f)/w,(work.Height-16f)/h));ClientSize=new Size((int)(w*scale),(int)(h*scale));Location=new Point(work.Left+(work.Width-Width)/2,work.Top+(work.Height-Height)/2);using(var p=Rounded(ClientRectangle,Math.Max(4,(int)(24*scale))))Region=new Region(p);}
- protected void Setup(Graphics g){g.Clear(owner.lightTheme?Color.FromArgb(248,247,243):Color.FromArgb(25,27,31));g.ScaleTransform(scale,scale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;}
+ protected void Setup(Graphics g){g.Clear(Color.FromArgb(25,27,31));g.ScaleTransform(scale,scale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;}
  protected void Fill(Graphics g,Rectangle r,Color c,int d=12){using(var p=Rounded(r,d))using(var b=new SolidBrush(c))g.FillPath(b,p);}
  protected void Txt(Graphics g,string t,float size,Color c,float x,float y,bool bold=false){using(var f=new Font("Malgun Gothic",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var b=new SolidBrush(c))g.DrawString(t,f,b,x,y);}
  protected void Right(Graphics g,string t,float size,Color c,int x,int y,bool bold=false){using(var f=new Font("Malgun Gothic",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var b=new SolidBrush(c))DrawRight(g,t,f,b,x,y);}
@@ -286,7 +341,7 @@ public class CEX : Form {
  protected override void OnDeactivate(EventArgs e){base.OnDeactivate(e);Close();}
  }
  class SettingsWindow:Painted{
- protected new Color Muted{get{return owner.lightTheme?Color.FromArgb(68,72,78):Color.FromArgb(202,207,215);}}
+ protected new Color Muted{get{return Color.FromArgb(202,207,215);}}
  protected new void Txt(Graphics g,string t,float size,Color c,float x,float y,bool bold=false){base.Txt(g,t,size<=14?size+1:size,c,x,y,true);}
  protected new void Right(Graphics g,string t,float size,Color c,int x,int y,bool bold=false){base.Right(g,t,size<=14?size+1:size,c,x,y,true);}
 
@@ -297,7 +352,7 @@ public class CEX : Form {
  static string Norm(string n){return System.Text.RegularExpressions.Regex.Replace(n.Normalize(System.Text.NormalizationForm.FormKC),@"\s+","");}
  string SettingsPos(){return Path.Combine(Path.GetDirectoryName(owner.PrefPath()),"settings-position.txt");}
  Image Img(string name){string p;Image im;if(!paths.TryGetValue(Norm(name),out p)){foreach(string suffix in new[]{"(土)","(水)","(火)","(風)","(雷)"})if(paths.TryGetValue(Norm(name)+suffix,out p))break;if(p==null)return null;}if(images.TryGetValue(p,out im))return im;try{using(var src=Image.FromFile(Path.Combine(CEX.PackageRoot,"thumbs",p)))im=new Bitmap(src);images[p]=im;return im;}catch{return null;}}
- void Section(Graphics g,int y,int h,string title){Fill(g,new Rectangle(24,y,472,h),owner.lightTheme?Color.FromArgb(241,240,236):Color.FromArgb(30,33,37),12);Fill(g,new Rectangle(32,y+10,4,17),Accent,4);Txt(g,title,16,Ink,43,y+7,true);}
+ void Section(Graphics g,int y,int h,string title){Fill(g,new Rectangle(24,y,472,h),Color.FromArgb(30,33,37),12);Fill(g,new Rectangle(32,y+10,4,17),Accent,4);Txt(g,title,16,Ink,43,y+7,true);}
  void Choice(Graphics g,Rectangle r,string t,bool sel){Fill(g,r,sel?Selected:PanelColor);Center(g,t,r,sel?Accent:Ink);}
  protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Fill(g,new Rectangle(24,22,46,46),Selected);using(var p=new Pen(Accent,2)){for(int i=0;i<3;i++){int y=34+i*10;g.DrawLine(p,35,y,59,y);g.DrawEllipse(p,39+i%2*9,y-3,6,6);}}Txt(g,"CUCKOO 설정",22,Ink,82,21,true);Txt(g,"v0.6.39",13,Muted,83,50);using(var p=new Pen(owner.overlayEnabled?Accent:Muted,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawEllipse(p,386,32,22,14);g.DrawEllipse(p,394,36,6,6);if(!owner.overlayEnabled)g.DrawLine(p,385,29,409,49);}using(var p=new Pen(Color.FromArgb(224,119,119),1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,431,32,449,32);g.DrawLine(p,437,29,443,29);g.DrawRectangle(p,434,32,12,15);g.DrawLine(p,438,36,438,43);g.DrawLine(p,442,36,442,43);}using(var p=new Pen(Muted,2)){g.DrawLine(p,478,32,490,44);g.DrawLine(p,490,32,478,44);}
  using(var pen=new Pen(Muted,1.6f)){g.DrawRectangle(pen,298,32,23,15);for(int i=0;i<4;i++)g.DrawLine(pen,302+i*5,36,302+i*5,39);g.DrawLine(pen,303,43,316,43);}using(var b=new SolidBrush(owner.MeasurementPaused()?owner.Gold():Accent)){if(owner.MeasurementPaused()){g.FillRectangle(b,342,30,5,19);g.FillRectangle(b,351,30,5,19);}else g.FillPolygon(b,new[]{new Point(342,29),new Point(342,49),new Point(358,39)});}
@@ -309,11 +364,30 @@ public class CEX : Form {
  for(int i=0;i<4;i++)Choice(g,new Rectangle(36+i*114,232,106,32),(40+i*20)+"%",owner.opacityPercent==40+i*20);
  Txt(g,"캡처: "+owner.CaptureMode(),12,Muted,36,280);Right(g,"초기화",13,Ink,482,280);
  Section(g,324,78,"오버레이 위치");Choice(g,new Rectangle(36,358,218,32),"외부 상단 고정",owner.positionMode==0);Choice(g,new Rectangle(266,358,218,32),"자유 배치",owner.positionMode==2);
- Section(g,410,112,"오버레이 표시 항목");string[] names={"포만감","사냥 시간","평균 전투 시간","전투 횟수","누적 금액","시간당 금액"};for(int i=0;i<6;i++){int xx=36+i%3*151,checkY=444+i/3*34;bool on=(owner.displayMask&(1<<i))!=0;Fill(g,new Rectangle(xx,checkY,144,30),PanelColor,8);Fill(g,new Rectangle(xx+8,checkY+7,16,16),on?Accent:Muted,4);if(on)Center(g,"✓",new Rectangle(xx+8,checkY+7,16,16),Selected,13);else Fill(g,new Rectangle(xx+10,checkY+9,12,12),PanelColor,3);Txt(g,names[i],13,Ink,xx+29,checkY+6);}
- Section(g,530,172,"기타 설정");Txt(g,"클라이언트 전환",14,Ink,36,566);Choice(g,new Rectangle(330,560,72,28),owner.cycleEnabled?"ON":"OFF",owner.cycleEnabled);Choice(g,new Rectangle(410,560,74,28),owner.cycleKey==Keys.Oemtilde?"`":owner.cycleKey.ToString(),false);Txt(g,"클라이언트 위치 자동 복원",14,Ink,36,600);Choice(g,new Rectangle(410,594,74,28),owner.restoreEnabled?"ON":"OFF",owner.restoreEnabled);Txt(g,"비활성화 시 오버레이 자동 숨기기",14,Ink,36,634);Choice(g,new Rectangle(410,628,74,28),owner.hideInactive?"ON":"OFF",owner.hideInactive);
- Txt(g,"백칠퀘 알림",14,Ink,36,668);Txt(g,"금·일 첫 실행 시",12,Muted,156,669);
- Choice(g,BaekchilButton,owner.baekchilEnabled?"ON":"OFF",owner.baekchilEnabled);
- Section(g,710,42,"테마");Choice(g,new Rectangle(112,716,180,30),"블랙 테마",!owner.lightTheme);Choice(g,new Rectangle(304,716,180,30),"화이트 테마",owner.lightTheme);return;}
+ Section(g,410,144,"오버레이 표시 항목");Right(g,"드래그하여 순서 변경",12,Muted,480,419);
+ for(int i=0;i<7;i++){
+  int id=owner.metricOrder[i]-48;
+  Rectangle cell=MetricCell(i);
+  int x0=cell.X,y0=cell.Y;
+  bool on=(owner.displayMask&(1<<id))!=0;
+  Fill(g,cell,i==overMetric||i==dragMetric?Selected:PanelColor,8);
+  Fill(g,new Rectangle(x0+6,y0+7,16,16),on?Accent:Muted,4);
+  if(on)Center(g,"✓",new Rectangle(x0+6,y0+7,16,16),Selected,13);
+  else Fill(g,new Rectangle(x0+8,y0+9,12,12),PanelColor,3);
+  Txt(g,MetricNames[id],12,Ink,x0+26,y0+6);
+  using(var dots=new SolidBrush(Muted))for(int d=0;d<6;d++)g.FillEllipse(dots,x0+130+d%2*5,y0+9+d/2*5,2,2);
+ }
+ Section(g,562,190,"기타 설정");
+ string[] other={"클라이언트 전환","클라이언트 위치 자동 복원","비활성화 시 오버레이 자동 숨기기","백칠퀘 알림","주막 임무 알림"};
+ bool[] active={owner.cycleEnabled,owner.restoreEnabled,owner.hideInactive,owner.baekchilEnabled,owner.innAlerts};
+ for(int i=0;i<5;i++){
+  var button=SettingButton(i);
+  Txt(g,other[i],14,Ink,36,button.Y+5);
+  Choice(g,button,active[i]?"ON":"OFF",active[i]);
+ }
+ Txt(g,"금·일 첫 실행 시",12,Muted,156,692);
+ Choice(g,new Rectangle(410,594,74,28),owner.cycleKey==Keys.Oemtilde?"`":owner.cycleKey.ToString(),false);
+ return;}
  var rows=new System.Collections.Generic.List<DropItem>(owner.dropState.items??new DropItem[0]);int qty=0;foreach(var r in rows)qty+=r.quantity;
  string[] labels={"누적 금액","시간당 금액","획득 아이템","사냥 시간"};string[] vals={owner.dropTotal.ToString("N0")+"냥",owner.hourlyMinute==0?"--":owner.hourly.ToString("N0")+"냥",qty+"개 / "+rows.Count+"종",owner.HuntText()};
  for(int i=0;i<4;i++){int x=24+i%2*242,y=148+i/2*90;Fill(g,new Rectangle(x,y,230,80),PanelColor);Txt(g,labels[i],14,Muted,x+14,y+10,true);Txt(g,vals[i],Math.Min(24,205f/Math.Max(1,vals[i].Length)*1.65f),(i<2||(i==3&&owner.MeasurementPaused()))?owner.Gold():Ink,x+12,y+36,true);}
@@ -323,13 +397,37 @@ public class CEX : Form {
  foreach(var r in rows){if(yy+104>=418&&yy<720){Fill(g,new Rectangle(24,yy,472,104),PanelColor);Fill(g,new Rectangle(36,yy+10,50,50),Selected);var im=Img(r.name);if(im!=null)g.DrawImage(im,new Rectangle(38,yy+12,46,46));Txt(g,r.name,16,Ink,98,yy+10,true);string unit="단가 "+(r.subtotal/Math.Max(1,r.quantity)).ToString("N0")+"냥";Color pc=owner.prices.ContainsKey(r.name)?Accent:Muted;Txt(g,unit,13,pc,98,yy+35);int px;using(var ff=new Font("Malgun Gothic",14,FontStyle.Bold,GraphicsUnit.Pixel))px=98+(int)g.MeasureString(unit,ff).Width+5;using(var pen=new Pen(pc,1.6f)){pen.LineJoin=LineJoin.Round;int py=yy+38;g.DrawPolygon(pen,new[]{new Point(px,py+14),new Point(px+1,py+9),new Point(px+10,py),new Point(px+14,py+4),new Point(px+5,py+13)});g.DrawLine(pen,px+7,py+3,px+11,py+7);g.DrawLine(pen,px+1,py+9,px+5,py+13);}if(yy+35>=418&&yy+55<=720)editHits[new Rectangle(px-4,yy+30,24,28)]=r;Right(g,"×"+r.quantity,20,Ink,482,yy+17,true);Txt(g,"상재 합계",13,Muted,38,yy+76);Right(g,r.subtotal.ToString("N0")+"냥",19,owner.Gold(),482,yy+70,true);}yy+=112;}
  g.Restore(state);if(rows.Count*112>302){int sh=Math.Max(18,302*302/(rows.Count*112));int sy=418+(302-sh)*scroll/(rows.Count*112-302);Fill(g,new Rectangle(501,418,5,302),PanelColor,4);Fill(g,new Rectangle(501,sy,5,sh),Muted,4);}if(rows.Count==0)Center(g,"아직 획득한 아이템이 없습니다.",new Rectangle(24,450,472,100),Muted);Txt(g,"드랍 기록 · "+(owner.MeasurementPaused()?"일시정지 ("+owner.hotkey+")":owner.dropWorker!=null&&!owner.dropWorker.HasExited?"인식 프로세스 실행 중":"인식 프로세스 중지"),12,Muted,24,734);
  }
- static readonly Rectangle BaekchilButton = new Rectangle(410,662,74,28);
+ int dragMetric=-1,overMetric=-1;
+ static Rectangle MetricCell(int i){return new Rectangle(36+i%3*151,444+i/3*34,144,30);}
+ static Rectangle SettingButton(int i){return new Rectangle(i==0?330:410,594+i*31,74,28);}
+ static int MetricAt(Point pt){for(int i=0;i<7;i++)if(MetricCell(i).Contains(pt))return i;return -1;}
  void Slide(int x){owner.SetOpacityPercent(Math.Max(20,Math.Min(100,((20+(int)Math.Round((x-36)*80.0/448)+2)/5)*5)));Invalidate();}
  protected override void OnMouseDown(MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;Point p=Logical(e.Location);if(new Rectangle(464,16,40,48).Contains(p)){closePressed=true;Capture=true;return;}if(new Rectangle(420,16,40,48).Contains(p)){resetPressed=true;Capture=true;return;}if(new Rectangle(376,16,40,48).Contains(p)){eyePressed=true;Capture=true;return;}if(new Rectangle(288,16,40,48).Contains(p)){owner.AssignKey();Invalidate();return;}if(new Rectangle(332,16,40,48).Contains(p)){owner.TogglePause();Invalidate();return;}if(p.Y<80){windowDrag=true;windowOffset=e.Location;Capture=true;return;}if(p.Y>=88&&p.Y<=130){tab=p.X<180?0:p.X<340?1:2;scroll=0;search.Visible=tab==2;Invalidate();return;}foreach(var hit in editHits)if(hit.Key.Contains(p)){owner.EditPrice(hit.Value.name,hit.Value.subtotal/Math.Max(1,hit.Value.quantity));Invalidate();return;}if(tab==2)return;if(tab==1){if(p.Y>=372&&p.Y<=404&&p.X>=280){sort=Math.Min(2,(p.X-280)/73);scroll=0;Invalidate();}return;}
- if(p.Y>=201&&p.Y<=225){dragging=true;Capture=true;Slide(p.X);return;}if(p.Y>=232&&p.Y<=264&&p.X>=36&&p.X<484){owner.SetOpacityPercent(40+Math.Min(3,(p.X-36)/114)*20);}else if(p.Y>=274&&p.Y<=310&&p.X>420)owner.SetOpacityPercent(100);else if(p.Y>=358&&p.Y<=390&&p.X>=36&&p.X<484){int n=p.X<260?0:2;owner.positionMode=n;if(n==2){owner.freePosition=owner.Location;owner.freeSaved=true;}owner.EnsureClickThrough();owner.SavePrefs();owner.Tick();}else if(p.Y>=444&&p.Y<508){for(int i=0;i<6;i++)if(new Rectangle(36+i%3*151,444+i/3*34,144,30).Contains(p)){int m=owner.displayMask^(1<<i);if(m!=0){owner.displayMask=m;owner.SavePrefs();owner.Invalidate();}break;}}else if(BaekchilButton.Contains(p)){owner.ToggleBaekchil();}
- else if(new Rectangle(112,716,180,30).Contains(p)||new Rectangle(304,716,180,30).Contains(p)){owner.lightTheme=p.X>=304;owner.ApplyTheme();owner.SavePrefs();}else if(p.Y>=560&&p.Y<=588&&p.X>=330){if(p.X>=410)owner.AssignKey(true);else{owner.cycleEnabled=!owner.cycleEnabled;owner.SaveMulti();}}else if(p.Y>=594&&p.Y<=622&&p.X>=410){owner.restoreEnabled=!owner.restoreEnabled;owner.SaveMulti();}else if(new Rectangle(410,628,74,28).Contains(p)){owner.hideInactive=!owner.hideInactive;owner.SavePrefs();owner.Tick();}Invalidate();}
- protected override void OnMouseMove(MouseEventArgs e){if(windowDrag){Location=new Point(Cursor.Position.X-windowOffset.X,Cursor.Position.Y-windowOffset.Y);}else if(dragging)Slide(Logical(e.Location).X);else{Point p=Logical(e.Location);int hit=new Rectangle(420,16,40,48).Contains(p)?1:new Rectangle(376,16,40,48).Contains(p)?2:0;if(hit!=tipShown){tipShown=hit;resetTip.Hide(this);if(hit!=0)resetTip.Show(hit==1?"사냥 및 상재 기록 초기화":owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시",this,e.X,e.Y+18,1800);}Cursor=hit!=0?Cursors.Hand:Cursors.Default;}}
- protected override void OnMouseUp(MouseEventArgs e){bool close=closePressed&&new Rectangle(464,16,40,48).Contains(Logical(e.Location));bool reset=resetPressed&&new Rectangle(420,16,40,48).Contains(Logical(e.Location));bool eye=eyePressed&&new Rectangle(376,16,40,48).Contains(Logical(e.Location));eyePressed=false;closePressed=false;resetPressed=false;dragging=false;windowDrag=false;Capture=false;if(close)Close();else if(eye){owner.TrayAction(0);resetTip.Hide(this);tipShown=0;Invalidate();}else if(reset){owner.ResetRecords();scroll=0;Invalidate();}}
+ if(p.Y>=201&&p.Y<=225){dragging=true;Capture=true;Slide(p.X);return;}if(p.Y>=232&&p.Y<=264&&p.X>=36&&p.X<484){owner.SetOpacityPercent(40+Math.Min(3,(p.X-36)/114)*20);}else if(p.Y>=274&&p.Y<=310&&p.X>420)owner.SetOpacityPercent(100);else if(p.Y>=358&&p.Y<=390&&p.X>=36&&p.X<484){int n=p.X<260?0:2;owner.positionMode=n;if(n==2){owner.freePosition=owner.Location;owner.freeSaved=true;}owner.EnsureClickThrough();owner.SavePrefs();owner.Tick();}else if(MetricAt(p)>=0){
+  int index=MetricAt(p);
+  if(p.X-MetricCell(index).X<25){
+   int mask=owner.displayMask^(1<<(owner.metricOrder[index]-48));
+   if(mask!=0){owner.displayMask=mask;owner.SavePrefs();owner.Invalidate();}
+  }else{dragMetric=overMetric=index;Capture=true;}
+ }else if(new Rectangle(410,594,74,28).Contains(p))owner.AssignKey(true);
+ else if(SettingButton(0).Contains(p)){owner.cycleEnabled=!owner.cycleEnabled;owner.SaveMulti();}
+ else if(SettingButton(1).Contains(p)){owner.restoreEnabled=!owner.restoreEnabled;owner.SaveMulti();}
+ else if(SettingButton(2).Contains(p)){owner.hideInactive=!owner.hideInactive;owner.SavePrefs();owner.Tick();}
+ else if(SettingButton(3).Contains(p))owner.ToggleBaekchil();
+ else if(SettingButton(4).Contains(p)){owner.innAlerts=!owner.innAlerts;owner.SavePrefs();}
+ Invalidate();}
+ protected override void OnMouseMove(MouseEventArgs e){if(dragMetric>=0){overMetric=MetricAt(Logical(e.Location));Invalidate();return;}if(windowDrag){Location=new Point(Cursor.Position.X-windowOffset.X,Cursor.Position.Y-windowOffset.Y);}else if(dragging)Slide(Logical(e.Location).X);else{Point p=Logical(e.Location);int hit=new Rectangle(420,16,40,48).Contains(p)?1:new Rectangle(376,16,40,48).Contains(p)?2:0;if(hit!=tipShown){tipShown=hit;resetTip.Hide(this);if(hit!=0)resetTip.Show(hit==1?"사냥 및 상재 기록 초기화":owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시",this,e.X,e.Y+18,1800);}Cursor=hit!=0?Cursors.Hand:Cursors.Default;}}
+ protected override void OnMouseUp(MouseEventArgs e){
+ if(dragMetric>=0){
+  int dest=MetricAt(Logical(e.Location));
+  if(dest>=0 && dest!=dragMetric){
+   string order=owner.metricOrder;
+   owner.metricOrder=order.Remove(dragMetric,1).Insert(dest,order.Substring(dragMetric,1));
+   owner.SavePrefs();owner.Invalidate();
+  }
+  dragMetric=overMetric=-1;Capture=false;Invalidate();return;
+ }
+ bool close=closePressed&&new Rectangle(464,16,40,48).Contains(Logical(e.Location));bool reset=resetPressed&&new Rectangle(420,16,40,48).Contains(Logical(e.Location));bool eye=eyePressed&&new Rectangle(376,16,40,48).Contains(Logical(e.Location));eyePressed=false;closePressed=false;resetPressed=false;dragging=false;windowDrag=false;Capture=false;if(close)Close();else if(eye){owner.TrayAction(0);resetTip.Hide(this);tipShown=0;Invalidate();}else if(reset){owner.ResetRecords();scroll=0;Invalidate();}}
  protected override void OnMouseWheel(MouseEventArgs e){if(tab==1||tab==2){scroll=Math.Max(0,scroll-e.Delta/120*(tab==2?64:112));Invalidate();}}
  }
  float uiScale=1f;
@@ -342,7 +440,7 @@ public class CEX : Form {
  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
  [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr h,int type,out uint x,out uint y);
  static GraphicsPath Rounded(Rectangle r,int d){var p=new GraphicsPath();p.AddArc(r.X,r.Y,d,d,180,90);p.AddArc(r.Right-d,r.Y,d,d,270,90);p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);p.AddArc(r.X,r.Bottom-d,d,d,90,90);p.CloseFigure();return p;}
- Color Tone(){if(lightTheme)return ratio<=.2?Color.FromArgb(190,40,40):ratio<=.5?Color.FromArgb(145,95,0):Color.FromArgb(25,125,65);return ratio<=.2?Color.FromArgb(255,98,98):ratio<=.5?Color.FromArgb(244,191,98):Color.FromArgb(133,223,155);}
+ Color Tone(){return ratio<=.2?Color.FromArgb(255,98,98):ratio<=.5?Color.FromArgb(244,191,98):Color.FromArgb(133,223,155);}
  static System.Drawing.Text.PrivateFontCollection labelFonts=new System.Drawing.Text.PrivateFontCollection();
  static bool labelFontLoaded=false;
  static IntPtr labelMemory;
@@ -354,11 +452,11 @@ public class CEX : Form {
  static Font FitFont(Graphics g,string value,float width,float size){while(size>8){var f=new Font("Malgun Gothic",size,FontStyle.Bold,GraphicsUnit.Pixel);if(g.MeasureString(value,f).Width<=width)return f;f.Dispose();size-=0.5f;}return new Font("Malgun Gothic",8,FontStyle.Bold,GraphicsUnit.Pixel);}
  static void DrawRight(Graphics g,string text,Font f,Brush b,int right,int y){using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Far;g.DrawString(text,f,b,new PointF(right,y),fmt);}}
  protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);var g=e.Graphics;g.ScaleTransform(uiScale,uiScale);int logicalWidth=(int)Math.Floor(ClientSize.Width/uiScale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
- using(var vf=LabelFont(14))using(var vb=new SolidBrush(lightTheme?Color.FromArgb(65,68,72):Color.FromArgb(220,224,230)))g.DrawString("v0.6.39",vf,vb,12,2);
+ using(var vf=LabelFont(14))using(var vb=new SolidBrush(Color.FromArgb(220,224,230)))g.DrawString("v0.6.39",vf,vb,12,2);
  Color tone=hasValue?Tone():Color.FromArgb(180,184,190);
- string[] labels={"포만감","사냥 시간","평균 전투 시간","전투 횟수","누적 금액","시간당 금액"};
- string[] vals={hasValue?Math.Round(ratio*4000).ToString("N0"):"--",HuntText(),AverageText(),battles.ToString("N0")+"회",Money(dropTotal),hourlyMinute==0?"--":Money(hourly)};
- int count=0;for(int i=0;i<6;i++)if((displayMask&(1<<i))!=0)count++;int col=0;for(int i=0;i<6;i++){if((displayMask&(1<<i))==0)continue;float w=logicalWidth/(float)count;int slot=col++;using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Center;using(var f=FitLabel(g,labels[i],w-6,16))using(var b=new SolidBrush(lightTheme?Color.FromArgb(30,33,37):Color.White))g.DrawString(labels[i],f,b,new RectangleF(slot*w,16,w,23),fmt);using(var f=FitFont(g,vals[i],w-8,25))using(var b=new SolidBrush(i==0?tone:(i>=4||(i==1&&MeasurementPaused()))?Gold():lightTheme?Color.FromArgb(35,38,42):Color.White))g.DrawString(vals[i],f,b,new RectangleF(slot*w,39,w,35),fmt);}}
+ string[] labels=MetricNames;
+ string[] vals={hasValue?Math.Round(ratio*4000).ToString("N0"):"--",HuntText(),AverageText(),battles.ToString("N0")+"회",Money(dropTotal),hourlyMinute==0?"--":Money(hourly),innText};
+ int count=0;for(int i=0;i<7;i++)if((displayMask&(1<<i))!=0)count++;int col=0;foreach(char id in metricOrder){int i=id-48;if((displayMask&(1<<i))==0)continue;float w=logicalWidth/(float)count;int slot=col++;using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Center;using(var f=FitLabel(g,labels[i],w-6,16))using(var b=new SolidBrush(Color.White))g.DrawString(labels[i],f,b,new RectangleF(slot*w,16,w,23),fmt);using(var f=FitFont(g,vals[i],w-8,25))using(var b=new SolidBrush(i==0?tone:i==6&&innText!="완료"?Color.FromArgb(133,223,155):(i>=4||(i==1&&MeasurementPaused()))?Gold():Color.White))g.DrawString(vals[i],f,b,new RectangleF(slot*w,39,w,35),fmt);}}
  if((displayMask&1)==0)return;
  var rect=new Rectangle(16,82,logicalWidth-32,13);using(var p=Rounded(rect,8))using(var b=new SolidBrush(Color.FromArgb(53,57,66))){g.FillPath(b,p);if(hasValue&&ratio>0){g.SetClip(p);using(var fill=new SolidBrush(tone))using(var fp=Rounded(new Rectangle(16,82,Math.Max(8,(int)((logicalWidth-32)*ratio)),13),8))g.FillPath(fill,fp);g.ResetClip();}}
  }
@@ -382,7 +480,7 @@ public class CEX : Form {
  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
  string lastOverlayPaintState;
- void RefreshOverlay(){if(!Visible)return;string state=String.Join("|",new string[]{hasValue.ToString(),ratio.ToString("R",System.Globalization.CultureInfo.InvariantCulture),HuntText(),AverageText(),battles.ToString(),dropTotal.ToString(),hourly.ToString(),hourlyMinute==0?"0":"1",MeasurementPaused().ToString(),displayMask.ToString(),lightTheme.ToString(),Width.ToString(),Height.ToString(),uiScale.ToString("R",System.Globalization.CultureInfo.InvariantCulture)});if(state!=lastOverlayPaintState){lastOverlayPaintState=state;Invalidate();}}
+ void RefreshOverlay(){if(!Visible)return;string state=String.Join("|",new string[]{hasValue.ToString(),ratio.ToString("R",System.Globalization.CultureInfo.InvariantCulture),HuntText(),AverageText(),battles.ToString(),dropTotal.ToString(),hourly.ToString(),hourlyMinute==0?"0":"1",MeasurementPaused().ToString(),displayMask.ToString(),metricOrder,innText,Width.ToString(),Height.ToString(),uiScale.ToString("R",System.Globalization.CultureInfo.InvariantCulture)});if(state!=lastOverlayPaintState){lastOverlayPaintState=state;Invalidate();}}
  void Hold(){RefreshOverlay();}
  static bool Green(Color c){return c.G>65 && c.G>c.R*1.20 && c.G>c.B*1.8;}
  static bool Gray(Color c){return c.R>=35 && c.R<=110 && Math.Abs(c.R-c.G)<=15 && Math.Abs(c.G-c.B)<=18;}
@@ -494,11 +592,12 @@ public class CEX : Form {
  if(lastGaugeDebug!=key){lastGaugeDebug=key;try{if(dropFolder!=null&&Environment.GetEnvironmentVariable("CEX_DIAGNOSTICS")=="1")b.Save(Path.Combine(dropFolder,"gauge-"+width+"x"+height+(best>=0?"-ok":"-fail")+".png"),System.Drawing.Imaging.ImageFormat.Png);}catch(Exception e){Log("Gauge debug: "+e.Message);}}
  return best>=0;
  }}
- void Tick(){try{SyncDropPause();ReadDrop();PollUpdate();long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
+ void Tick(){try{PollInn();SyncDropPause();ReadDrop();PollUpdate();long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
  UpdateHunt();
  if(!overlayEnabled)Hide();
- IntPtr h=FindGame(); if(h!=trackedGame){InterruptCount();trackedGame=h;PublishTarget(h);hasValue=false;ratio=0;} RECT r; PT pt=new PT();
+ IntPtr h=FindGame(); if(h!=trackedGame){innReader.Reset();InterruptCount();trackedGame=h;PublishTarget(h);hasValue=false;ratio=0;} RECT r; PT pt=new PT();
  if(h==IntPtr.Zero||IsIconic(h)||!IsWindowVisible(h)||!GetClientRect(h,out r)||!ClientToScreen(h,ref pt)||r.R<=0||r.B<=0){Status("Game unavailable or minimized");Hide();if(h==IntPtr.Zero)InterruptCount();else CaptureUnavailable();Hold();return;}
+ ScanInn(h,pt,r);
  Status("Client size: "+r.R+"x"+r.B);
  RECT outer; if(!GetWindowRect(h,out outer)){Hide();CaptureUnavailable();return;}
  var screen=Screen.FromHandle(h);var work=screen.WorkingArea;var display=screen.Bounds;
@@ -588,5 +687,216 @@ internal sealed class BaekchilReminder {
   File.WriteAllText(path, day);
   try { notify("백칠퀘"); }
   catch { File.Delete(path); throw; }
+ }
+}
+
+internal sealed class InnTimer {
+ readonly string path;
+ long due;
+ bool notified;
+ public InnTimer(string path){
+  this.path=path;
+  if(!File.Exists(path))return;
+  var parts=File.ReadAllText(path).Split(',');
+  long ticks;
+  if(parts.Length==2 && long.TryParse(parts[0],out ticks) && ticks>0 && ticks<=DateTime.MaxValue.Ticks){
+   due=ticks;notified=parts[1]=="1";
+  }
+ }
+ void Save(long next,bool sent){
+  Directory.CreateDirectory(Path.GetDirectoryName(path));
+  string temp=path+".tmp";
+  File.WriteAllText(temp,next+","+(sent?"1":"0"));
+  if(File.Exists(path))File.Replace(temp,path,null);
+  else File.Move(temp,path);
+  due=next;notified=sent;
+ }
+ public void Observe(int remaining,DateTime utc){
+  if(remaining==InnReader.Clear){if(due!=0)Save(0,false);return;}
+  if(remaining<0)return;
+  if(remaining==0 && due!=0 && due<=utc.Ticks)return;
+  long next=utc.AddSeconds(remaining).Ticks;
+  if(remaining>0 && due>utc.Ticks && Math.Abs(next-due)<=TimeSpan.TicksPerSecond)return;
+  Save(next,false);
+ }
+ public void Poll(DateTime utc,bool enabled,Action notify){
+  if(due==0 || due>utc.Ticks || notified)return;
+  if(enabled)notify();
+  Save(due,true);
+ }
+ public string Text(DateTime utc){
+  if(due==0)return "--:--:--";
+  long seconds=(due-utc.Ticks+TimeSpan.TicksPerSecond-1)/TimeSpan.TicksPerSecond;
+  if(seconds<=0)return "완료";
+  return String.Format("{0:00}:{1:00}:{2:00}",seconds/3600,seconds/60%60,seconds%60);
+ }
+}
+// Recognition coordinates use the 1024x768 client. Pixels stay in memory.
+internal sealed class InnReader {
+ const int X=160,Y=96,W=704;
+ byte[] pixels;
+ int Offset(int x,int y){return ((y-Y)*W+x-X)*4;}
+ int Red(int x,int y){return pixels[Offset(x,y)+2];}
+ int Green(int x,int y){return pixels[Offset(x,y)+1];}
+ static int Bits(int n){int count=0;while(n!=0){count++;n&=n-1;}return count;}
+ // Binary column signatures for the inn title, timer units and two digit sizes.
+ static readonly int[] Title = {32,806,1209,1193,1193,1193,1193,1209,806,32,0,0,63,804,1188,1188,1188,1215,1162,1162,831,0,0,0,14,1937,1169,1169,1169,1166,1152,1152,1983,0,0,0,128,159,145,145,145,1937,145,145,159,128,0,0,128,144,144,136,132,1923,132,136,144,144,0,4,52,589,1357,1332,1284,1280,1407,1288,639};
+ static readonly int[] Done = {14,977,593,593,590,576,576,991,0,0,0,64,95,81,81,977,81,81,95,64,0,0,38,425,569,553,550,544,512,639,8,0,0,256,281,485,293,293,293,485,290,256};
+ static readonly int[] Left = {15,912,656,656,656,656,640,959,4,0,0,32,934,681,681,681,681,681,934,32};
+ static readonly int[] Hour = {384,112,15,48,192,256,0,1023,0,0,0,33,417,529,521,518,512,512,639,8};
+ static readonly int[] Minute = {32,423,554,554,746,554,554,551,32};
+ static readonly int[] Second = {288,292,276,277,461,277,276,292,288};
+ static readonly int[] Suffix = {512,384,96,31,96,384,512,0,2047,0,0,0,65,1857,1089,1057,1041,1039,1024,1024,1279,8,8,0,0,2049,1542,504};
+ static readonly int[][] Digits = {
+  new int[]{252,258,258,258,252,0},
+  new int[]{4,4,510,0,0,0},
+  new int[]{396,322,290,274,268,0},
+  new int[]{132,274,274,274,236,0},
+  new int[]{96,88,70,510,64,0},
+  new int[]{158,274,274,274,226,0},
+  new int[]{252,274,274,274,228,0},
+  new int[]{2,2,450,58,6,0},
+  new int[]{236,274,274,274,236,0},
+  new int[]{156,290,290,290,252,0},
+ };
+ static readonly int[][] ListDigits = {
+  new int[]{510,513,513,513,510,0},
+  new int[]{0,2,1023,0,0,0},
+  new int[]{902,577,545,529,526,0},
+  new int[]{390,513,529,529,494,0},
+  new int[]{224,152,134,1023,128,0},
+  new int[]{319,529,529,529,481,0},
+  new int[]{510,529,529,529,482,0},
+  new int[]{7,1,961,49,15,0},
+  new int[]{494,529,529,529,494,0},
+  new int[]{286,545,545,545,510,0},
+ };
+ readonly int[] line=new int[864];
+ void Scan(int x1,int x2,int y,int height,bool green){
+  for(int x=x1;x<x2;x++){
+   int mask=0;
+   for(int j=0;j<height;j++){
+    int k=Offset(x,y+j);
+    if(green ? pixels[k+1]>145 && pixels[k+1]-pixels[k+2]>48 :
+       pixels[k]>150 && pixels[k+1]>150 && pixels[k+2]>150)mask|=1<<j;
+   }
+   line[x]=mask;
+  }
+ }
+ bool Match(int x,int[] pattern,int tolerance){
+  for(int i=0;i<pattern.Length;i++){
+   tolerance-=Bits(line[x+i]^pattern[i]);
+   if(tolerance<0)return false;
+  }
+  return true;
+ }
+ int Number(int x,int length,int[][] font){
+  int n=0;
+  for(int k=0;k<length;k++,x+=6){
+   int value=-1;
+   for(int i=0;i<10;i++)if(font[i]!=null && Match(x,font[i],1)){
+    if(value>=0)return -1;
+    value=i;
+   }
+   if(value<0)return -1;
+   n=n*10+value;
+  }
+  return n;
+ }
+ int SelectedHours(){
+  for(int y=164;y<=252;y+=22){
+   Scan(552,840,y,12,true);
+   if(line[560]==0 && line[561]==0)continue;
+   for(int x=590;x<=812;x++){
+    if(!Match(x,Suffix,7))continue;
+    for(int len=2;len>=1;len--){
+     int start=x-6*len;
+     if(line[start-3]==0 || line[start-1]!=0)continue;
+     int n=Number(start,len,ListDigits);
+     if(n>0)return n;
+    }
+   }
+  }
+  return 0;
+ }
+ // Read the displayed remaining time independently of the launch detector.
+ // A reduction is already reflected in this value; never subtract the item twice.
+ int Remaining(){
+  Scan(575,802,422,10,false);
+  if(Match(667,Done,12))return 0;
+  for(int end=689;end<=744;end++){
+   if(!Match(end,Left,5))continue;
+   int x=end-6,seconds=0;
+   int[][] units={Second,Minute,Hour};
+   int[] multiplier={1,60,3600};
+   bool any=false;
+   for(int k=0;k<3;k++){
+    int unit=x-units[k].Length;
+    if(!Match(unit,units[k],k==2?5:3))continue;
+    int len=2;
+    int n=Number(unit-12,len,Digits);
+    if(n<0){len=1;n=Number(unit-6,len,Digits);}
+    if(n<0 || (k<2 && n>59))return -1;
+    seconds+=n*multiplier[k];any=true;
+    x=unit-6*len-6;
+   }
+   if(any && System.Math.Abs((x+6)+(end+20)-1376)<=2)return seconds;
+  }
+  return -1;
+ }
+ int RedSlots(){
+  int flags=0;
+  for(int row=0;row<4;row++)for(int col=0;col<5;col++){
+   int n=0;
+   for(int y=288+64*row;y<302+64*row;y++)for(int x=180+64*col;x<220+64*col;x++)
+    if(Red(x,y)-Green(x,y)>100)n++;
+   if(n>85)flags|=1<<(row*5+col);
+  }
+  return flags;
+ }
+ bool Occupied(){
+  for(int x=542;x<840;x+=85){
+   int n=0;
+   for(int i=x;i<x+50;i+=2)for(int j=281;j<325;j+=2)if(Green(i,j)>95)n++;
+   if(n>25)return true;
+  }
+  return false;
+ }
+ int pendingHours,priorFlags,emptyCount,lastTime=-1;
+ long pendingAt,observedAt;
+ public void Reset(){pendingHours=emptyCount=0;lastTime=-1;}
+ public const int Ignore=-1,Clear=-2;
+ public int Read(byte[] data,long now){
+  pixels=data;
+  Scan(660,729,104,11,false);
+  if(!Match(660,Title,28)){Reset();return Ignore;}
+  int tab=0;
+  for(int y=135;y<145;y++)for(int x=0;x<8;x++)tab+=Red(650+x,y)-Red(541+x,y);
+  bool occupied=Occupied();
+  if(tab>500){
+   pendingHours=0;
+   if(!occupied){
+    lastTime=-1;
+    int ink=0;
+    for(int y=163;y<177;y++)for(int x=556;x<626;x++)if(Green(x,y)>145)ink++;
+    if(ink>12)emptyCount=0;
+    else if(++emptyCount==2)return Clear;
+    return Ignore;
+   }
+   emptyCount=0;
+   int left=Remaining();
+   if(left<0){lastTime=-1;return Ignore;}
+   bool stable=lastTime>=0 && now-observedAt<=1000 && lastTime>=left && lastTime-left<=1;
+   lastTime=left;observedAt=now;
+   return stable?left:Ignore;
+  }
+  lastTime=-1;emptyCount=0;
+  if(tab>=-500){pendingHours=0;return Ignore;}
+  if(occupied){
+   pendingHours=SelectedHours();pendingAt=now;priorFlags=RedSlots();
+  }else if(pendingHours>0 && now-pendingAt<=1200 && (RedSlots()&~priorFlags)!=0){
+   int seconds=pendingHours*3600;pendingHours=0;return seconds;
+  }
+  return Ignore;
  }
 }
