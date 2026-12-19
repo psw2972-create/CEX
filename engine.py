@@ -1,9 +1,7 @@
 import os
 os.environ.setdefault('OPENBLAS_NUM_THREADS','1')
 os.environ.setdefault('OMP_NUM_THREADS','1')
-os.environ['FLAGS_use_mkldnn']='0'
-os.environ['FLAGS_enable_pir_api']='0'
-import difflib,unicodedata,collections,time
+import difflib,unicodedata,collections,time,functools
 import cv2,numpy as np,json,zipfile,re,csv,argparse,pathlib
 from PIL import Image
 from io import BytesIO
@@ -14,6 +12,7 @@ for stream in (sys.stdout,sys.stderr):
  if stream is not None and hasattr(stream,"reconfigure"):stream.reconfigure(encoding="utf-8",errors="backslashreplace")
 P=pathlib.Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
 
+@functools.lru_cache(maxsize=8192)
 def norm(s): return re.sub(r'\s+','',unicodedata.normalize('NFKC',s))
 RELIC_NAMES={norm(n) for n in ["미확인 유물(고려)(거래불가)","미확인 유물(광려산)(거래불가)","천계의 미확인 유물(거래불가)","천계의 미확인 유물(火)(거래불가)","천계의 미확인 유물(水)(거래불가)","천계의 미확인 유물(風)(거래불가)","천계의 미확인 유물(雷)(거래불가)"]}
 def relic_prices(rows):
@@ -24,14 +23,15 @@ def relic_prices(rows):
 def template(im):
  rgb=im[:,:,:3].copy(); alpha=im[:,:,3].astype(np.float32)/255
  if alpha.min()>.95:
-  white=(rgb.min(2)>225).astype('uint8'); n,lab=cv2.connectedComponents(white); ids=np.unique(np.r_[lab[0],lab[-1],lab[:,0],lab[:,-1]]); ids=ids[ids!=0]; alpha[np.isin(lab,ids)]=0
+  white=(rgb.min(2)>225).astype('uint8'); _,lab=cv2.connectedComponents(white); ids=np.unique(np.r_[lab[0],lab[-1],lab[:,0],lab[:,-1]]); ids=ids[ids!=0]; alpha[np.isin(lab,ids)]=0
  rgb=rgb[:,:,::-1]; rgb=(rgb*alpha[:,:,None]+20*(1-alpha[:,:,None])).astype('uint8')
  return rgb,alpha
 
-def load():
+def load(rows=None):
  groups=[]; templates=[]; masks=[]
  with zipfile.ZipFile(P/'CEX_DB_Final_v1.0.zip') as z:
-  rows=relic_prices(json.loads(z.read('items.json'))); by={str(r['id']):r for r in rows}
+  if rows is None:rows=relic_prices(json.loads(z.read('items.json')))
+  by={str(r['id']):r for r in rows}
   for g in json.loads(z.read('image-index.json')):
    im=np.array(Image.open(BytesIO(z.read(g['image_file']))).convert('RGBA')); rgb,alpha=template(im)
    groups.append([by[str(i)] for i in g['candidate_ids'] if str(i) in by]); templates.append(cv2.resize(rgb,(32,32)).astype('float32')/255); masks.append(cv2.resize(alpha,(32,32)))
@@ -39,9 +39,13 @@ def load():
 
 
 
+class NameIndex(collections.defaultdict):
+ def __init__(self):
+  super().__init__(list);self.resolve_cache=collections.OrderedDict();self.cached_families=None;self.db_rows=None
+
 def database():
  with zipfile.ZipFile(P/'CEX_DB_Final_v1.0.zip') as z:
-  rows=relic_prices(json.loads(z.read('items.json'))); by={str(r['id']):r for r in rows}; names=collections.defaultdict(list)
+  rows=relic_prices(json.loads(z.read('items.json'))); by={str(r['id']):r for r in rows}; names=NameIndex();names.db_rows=rows
   for r in rows: names[norm(r['name'])].append(r)
   for a in json.loads(z.read('aliases.json')):
    r=by.get(str(a['target_id']))
@@ -58,7 +62,7 @@ def messages(text):
 ELEMENT_SUFFIX=re.compile(r'^(.+)\(([火水風雷土])\)$')
 def element_families(names):
  families=collections.defaultdict(dict)
- for key,rr in names.items():
+ for rr in names.values():
   for r in rr:
    m=ELEMENT_SUFFIX.fullmatch(norm(r['name']))
    if m:
@@ -67,6 +71,7 @@ def element_families(names):
     families['작은속성석'][str(r['id'])]=r
  return {k:list(v.values()) for k,v in families.items()}
 
+@functools.lru_cache(maxsize=8192)
 def family_key_for(name):
  k=norm(name).split('(',1)[0].rstrip(')')
  if re.fullmatch(r'고대(?:.*의)?인장',k):return '고대인장'
@@ -75,6 +80,20 @@ def family_key_for(name):
 
 def resolve(name,names,families=None):
  k=norm(name)
+ # Only cache the immutable database and its stable family index, not callers' mutable test dictionaries.
+ if isinstance(names,NameIndex) and families is not None:
+  if names.cached_families is not families:
+   names.cached_families=families;names.resolve_cache.clear()
+  cache=names.resolve_cache
+  if k in cache:
+   cache.move_to_end(k);return cache[k]
+  result=resolve_uncached(k,names,families)
+  cache[k]=result
+  if len(cache)>8192:cache.popitem(last=False)
+  return result
+ return resolve_uncached(k,names,families)
+
+def resolve_uncached(k,names,families):
  if k=='혈질려' and '철질려' in names:return names['철질려'],'fuzzy'
  if k in names and ('거래불가' in k or '주술비법' in k):
   rows=names[k];return (rows,'exact') if len(rows)==1 else ([], 'unknown')
@@ -137,22 +156,35 @@ class Reader:
   self.input=self.session.get_inputs()[0];self.h=self.input.shape[2] if isinstance(self.input.shape[2],int) else 48
   self.chars=(P/'dict.txt').read_text(encoding='utf-8-sig').splitlines();self.labels=['']+self.chars;self.labels_space=self.labels+[' ']
   self.spans=collections.OrderedDict();self.cache=collections.OrderedDict();self.numeric_cache=collections.OrderedDict();self.numeric_hits=0;self.calls=0;self.hits=0;self.seconds=0
+  self.resize_buffer=None;self.fixed_buffer=None;self.input_buffer=None;self.last_key=None
+  self.clahe=cv2.createCLAHE(clipLimit=2.0,tileGridSize=(8,2))
  def read(self,im):
   w=max(32,min(1600,round(im.shape[1]*self.h/im.shape[0])))
-  im=cv2.resize(im,(w,self.h),interpolation=cv2.INTER_CUBIC)
+  if self.resize_buffer is None or self.resize_buffer.shape!=(self.h,w):
+   self.resize_buffer=np.empty((self.h,w),np.uint8)
+  im=cv2.resize(im,(w,self.h),dst=self.resize_buffer,interpolation=cv2.INTER_CUBIC)
   fixed=self.input.shape[3]
-  if isinstance(fixed,int):im=cv2.resize(im,(fixed,self.h))
+  if isinstance(fixed,int):
+   if self.fixed_buffer is None or self.fixed_buffer.shape!=(self.h,fixed):
+    self.fixed_buffer=np.empty((self.h,fixed),np.uint8)
+   im=cv2.resize(im,(fixed,self.h),dst=self.fixed_buffer)
   key=hashlib.sha256(im.tobytes()+str(im.shape).encode()).digest()
+  self.last_key=key
   if key in self.cache:
-   self.hits+=1;self.cache.move_to_end(key);return self.cache[key]
+   self.hits+=1;self.cache.move_to_end(key)
+   if key in self.spans:self.spans.move_to_end(key)
+   return self.cache[key]
   # Reuse numeric-only OCR only when glyph silhouette and grayscale are nearly identical.
   nk=hashlib.sha256(np.packbits(im<180).tobytes()+str(im.shape).encode()).digest()
   old=self.numeric_cache.get(nk)
   if old is not None:
    delta=np.abs(im.astype(np.int16)-old[0].astype(np.int16))
    if delta.max()<=12 and delta.mean()<=1.0:
-    self.numeric_hits+=1;self.numeric_cache.move_to_end(nk);return old[1]
-  x=np.repeat(im[None,None,:,:],3,axis=1).astype(np.float32)/127.5-1
+    self.last_key=None;self.numeric_hits+=1;self.numeric_cache.move_to_end(nk);return old[1]
+  shape=(1,3,*im.shape)
+  if self.input_buffer is None or self.input_buffer.shape!=shape:self.input_buffer=np.empty(shape,np.float32)
+  x=self.input_buffer
+  np.copyto(x,im[None,None,:,:]);x/=127.5;x-=1
   start=time.perf_counter();y=self.session.run(None,{self.input.name:x})[0][0];self.seconds+=time.perf_counter()-start;self.calls+=1
   chars=self.labels_space if y.shape[-1]==len(self.labels)+1 else self.labels
   if y.shape[-1]!=len(chars):raise RuntimeError(f'Dictionary mismatch {y.shape[-1]} vs {len(chars)}')
@@ -174,15 +206,17 @@ class Reader:
    if len(self.numeric_cache)>128:self.numeric_cache.popitem(last=False)
   if len(self.cache)>1024:self.cache.popitem(last=False)
   return result
+_TOP_KERNEL=np.ones((5,5),np.uint8)
+_JOIN_KERNEL=np.ones((1,13),np.uint8)
 def lines(crop, include_raw=False):
  lo=crop.min(2).astype(np.float32);hi=crop.max(2).astype(np.float32)
  light=np.clip(lo-np.maximum(0,hi*.7-lo),0,255).astype(np.uint8)
- top=cv2.morphologyEx(light,cv2.MORPH_TOPHAT,np.ones((5,5),np.uint8))
+ top=cv2.morphologyEx(light,cv2.MORPH_TOPHAT,_TOP_KERNEL)
  mask=((top>22)&(light>95)).astype(np.uint8)
- joined=cv2.dilate(mask,np.ones((1,13),np.uint8))
- n,lab,stats,_=cv2.connectedComponentsWithStats(joined)
+ joined=cv2.dilate(mask,_JOIN_KERNEL)
+ _,_,stats,_=cv2.connectedComponentsWithStats(joined)
  boxes=[]
- for x,y,w,h,area in stats[1:]:
+ for x,y,w,h,_ in stats[1:]:
   if w<85 or not 6<=h<=22:continue
   x0=max(0,x-3);y0=max(0,y-2);x1=min(crop.shape[1],x+w+3);y1=min(crop.shape[0],y+h+2)
   row=light[y0:y1,x0:x1];bg=cv2.GaussianBlur(row,(9,9),0)
@@ -278,9 +312,36 @@ def sage_color_scores(roi,T,M,idx):
       best[j]=max(best[j],float(np.minimum(a,refs[j]).sum()))
  return best
 
+def match_artwork(icons,T,M,idx):
+ best=0.;icon_id='';margin=0.;winner=None
+ if not idx:return best,icon_id,margin,winner
+ key=tuple(idx)
+ for icon,crop in icons:
+  if icon['claimed']:continue
+  # Deferred candidates own a reference to the original immutable crop. Cache only current crops.
+  if crop is icon['crop']:
+   cache=icon.setdefault('scores',{})
+   if key not in cache:cache[key]=artwork_scores(crop,T,M,idx)
+   scores=cache[key]
+  else:scores=artwork_scores(crop,T,M,idx)
+  order=np.argsort(scores)[::-1];score=float(scores[order[0]])
+  if score>best:
+   best=score;icon_id=icon['id'];winner=idx[order[0]]
+   margin=score-float(scores[order[1]]) if len(order)>1 else 1.
+ return best,icon_id,margin,winner
+
+def settle_deferred(deferred,icons,T,M):
+ # Replay the complete sequence, including expired candidates that could affect later claims.
+ for idx,candidates in deferred:
+  best,iid,margin,_=match_artwork(candidates,T,M,idx)
+  if best>=.90 and margin>=.06:
+   for icon,_ in candidates:
+    if icon['id']==iid:icon['claimed']=True;break
+ deferred.clear()
+
 class IconTracker:
  def __init__(self):
-  self.active=[];self.history=[];self.seq=0;self.last=-100;self.pending_slots=[];self.slot_image=None;self.slot_boxes=[]
+  self.active=[];self.history=[];self.seq=0;self.last=-100;self.slot_image=None;self.slot_boxes=[]
  def observe(self,frame,t):
   current=[]
   slot_image=frame[:105,300:725]
@@ -320,6 +381,36 @@ class IconTracker:
   self.history=[q for q in self.history if t-q['last']<=10][-24:]
   return self.history
 
+def capture_rect(raw_shape,width,height,capture_height,bounds=None):
+ # Return client left/top and exact copied size, or reject unknown geometry.
+ rh,rw=raw_shape[:2]
+ if (rh,rw)==(height,width):x=y=0
+ elif bounds is not None:
+  bw,bh,x,y=bounds
+  if abs(rw-bw)>2 or abs(rh-bh)>2:return None
+ else:return None
+ if x<0 or y<0 or x+width>rw or y+height>rh:return None
+ return x,y,width,capture_height
+
+def copy_capture(raw,spec):
+ raw=np.asarray(raw);shape=raw.shape[:2]
+ region=capture_rect(shape,*spec) if spec is not None else None
+ if region is None:return shape,None,raw.copy()
+ x,y,w,h=region
+ return shape,region,raw[y:y+h,x:x+w,:3].copy()
+
+def normalize_capture(im,width,height,profile,frame):
+ frame.fill(0)
+ if profile=="native":
+  frame[:200,:460]=im[:200,:460]
+  center=width//2-512
+  frame[:105,300:725]=im[:105,center+300:center+725]
+ else:
+  h=min(768,round(im.shape[0]*768/height))
+  resized=cv2.resize(im,(1024,h),dst=frame[:h])
+  if not np.shares_memory(resized,frame):frame[:h]=resized
+ return frame
+
 class LiveCapture:
  def __init__(self,target=None):
   self.target=target
@@ -341,6 +432,8 @@ class LiveCapture:
   self.publish_mode()
   self.sct=getattr(mss,"MSS",mss.mss)() if self.mode=="mss" else None
   self.control=None;self.capture=None;self.capture_hwnd=None;self.latest=None;self.closed=False;self.last_stamp=0
+  self.crop_spec=None;self.crop_enabled=os.environ.get('CEX_WGC_ROI','1')!='0';self.capture_generation=0
+  self.normalized_frame=np.zeros((768,1024,3),np.uint8)
   self.proc=psutil.Process();self.proc.cpu_percent(None)
   self.cores=psutil.cpu_count() or 1;self.samples=collections.deque(maxlen=3600);self.start=time.perf_counter()
   self.next=self.start;self.last_report=self.start;self.elapsed=0;self.frames=0;self.skipped=0
@@ -350,7 +443,9 @@ class LiveCapture:
   if self.target is not None:
    try:(self.target.parent/"capture_mode.txt").write_text(self.mode.upper(),encoding="utf-8")
    except OSError:pass
- def start_window(self,hwnd,title):
+ def start_window(self,hwnd):
+  self.capture_generation+=1;generation=self.capture_generation
+  self.crop_spec=None
   if self.control is not None:
    try:self.control.stop()
    except Exception:pass
@@ -365,10 +460,13 @@ class LiveCapture:
   self.started_capture=time.monotonic()
   @capture.event
   def on_frame_arrived(frame,capture_control):
-   self.latest=(time.monotonic(),np.asarray(frame.frame_buffer).copy())
+   if generation!=self.capture_generation:return
+   stamp=time.monotonic()
+   shape,region,owned=copy_capture(frame.frame_buffer,self.crop_spec if self.crop_enabled else None)
+   if generation==self.capture_generation:self.latest=(stamp,shape,region,owned)
   @capture.event
   def on_closed():
-   self.closed=True
+   if generation==self.capture_generation:self.closed=True
   self.capture=capture
   self.control=capture.start_free_threaded()
   self.capture_hwnd=hwnd;self.publish_mode()
@@ -413,27 +511,32 @@ class LiveCapture:
     im=np.asarray(self.sct.grab(dict(left=pt.x,top=pt.y,width=width,height=capture_height)))[:,:,:3]
    else:
     if self.capture_hwnd!=hwnd or self.closed:
-     self.start_window(hwnd,title.value)
+     self.start_window(hwnd)
     latest=self.latest
+    raw_shape=latest[1] if latest is not None else None
+    bounds_info=None
+    # Re-evaluate the original DWM client offset before using a callback crop.
+    if raw_shape is not None and raw_shape!=(height,width):
+     bounds=w.RECT()
+     hr=c.windll.dwmapi.DwmGetWindowAttribute(hwnd,9,c.byref(bounds),c.sizeof(bounds))
+     if hr==0:bounds_info=(bounds.right-bounds.left,bounds.bottom-bounds.top,pt.x-bounds.left,pt.y-bounds.top)
+    self.crop_spec=(width,height,capture_height,bounds_info)
     if time.monotonic()-(latest[0] if latest else self.started_capture)>5:raise RuntimeError("WGC frame timeout")
     if latest is None or latest[0]<=self.last_stamp or time.monotonic()-latest[0]>1:
      self.skipped+=1;return False,None
     self.last_stamp=latest[0]
     if self.sct is not None:self.sct.close();self.sct=None;self.publish_mode()
     elif self.capture_error:self.capture_error=False
-    raw=latest[1]
-    # WGC window bounds may include title bar; use DWM extended frame bounds.
-    if raw.shape[:2]==(height,width):
-     x=y=0
-    else:
-     bounds=w.RECT()
-     hr=c.windll.dwmapi.DwmGetWindowAttribute(hwnd,9,c.byref(bounds),c.sizeof(bounds))
-     if hr!=0 or abs(raw.shape[1]-(bounds.right-bounds.left))>2 or abs(raw.shape[0]-(bounds.bottom-bounds.top))>2:
-      self.skipped+=1;return False,None
-     x,y=pt.x-bounds.left,pt.y-bounds.top
-    if x<0 or y<0 or x+width>raw.shape[1] or y+height>raw.shape[0]:
+    region=capture_rect(raw_shape,*self.crop_spec)
+    if region is None:
      self.skipped+=1;return False,None
-    im=raw[y:y+capture_height,x:x+width,:3]
+    x,y,rw,rh=region
+    if latest[2] is not None:
+     # Resize, DPI change, window movement: do not consume a stale crop.
+     if latest[2]!=region:
+      self.skipped+=1;return False,None
+     im=latest[3]
+    else:im=latest[3][y:y+rh,x:x+rw,:3]
    if not np.any(im):
     self.skipped+=1;return False,None
   except Exception as exc:
@@ -447,7 +550,7 @@ class LiveCapture:
     try:
      if self.control is not None:self.control.stop()
     except Exception:pass
-    self.control=None;self.capture=None;self.latest=None
+    self.capture_generation+=1;self.crop_spec=None;self.control=None;self.capture=None;self.latest=None
     try:
      import mss
      self.sct=self.sct or getattr(mss,"MSS",mss.mss)();self.mode="mss";self.capture_hwnd=hwnd;self.retry_at=time.monotonic()+30;self.publish_mode()
@@ -455,22 +558,14 @@ class LiveCapture:
     except Exception as fallback_exc:
      print("MSS initialization failed:",repr(fallback_exc),flush=True)
    self.skipped+=1;return False,None
-  frame=np.zeros((768,1024,3),np.uint8)
-  if profile=="native":
-   # Left-aligned messages and center-aligned pickup icons use separate anchors.
-   frame[:200,:460]=im[:200,:460]
-   center=width//2-512
-   frame[:105,300:725]=im[:105,center+300:center+725]
-  else:
-   h=min(768,round(im.shape[0]*768/height))
-   frame[:h]=cv2.resize(im,(1024,h))
+  frame=normalize_capture(im,width,height,profile,self.normalized_frame)
   self.frames+=1;return True,frame
  def sample(self):
   now=time.perf_counter()
   if now-self.last_sample>=1:
    self.samples.append((self.proc.cpu_percent(None)/self.cores,self.proc.memory_info().rss/1048576))
    self.last_sample=now
- def report(self,total,counts,events):
+ def report(self,total,events):
   now=time.perf_counter();self.costs.append((now-self.frame_start)*1000);self.sample()
   if now-self.last_report>=5:
    self.last_report=now
@@ -521,18 +616,20 @@ class BufferedCapture:
  def __getattr__(self,name):return getattr(self.cap,name)
 
 def recognize_row(reader,im,names,families,return_image=False):
- text=reader.read(im)
+ text=reader.read(im);keys=[reader.last_key]
  parsed=messages(text)
  if parsed and all(resolve(raw,names,families)[1] in ('exact','excluded_notice') and verb=='획득' for raw,qty,verb in parsed):
-  return (text,im) if return_image else text
+  return (text,keys[0]) if return_image else text
  variants=[cv2.threshold(im,0,255,cv2.THRESH_BINARY+cv2.THRESH_OTSU)[1],
-           cv2.createCLAHE(clipLimit=2.0,tileGridSize=(8,2)).apply(im),
+           reader.clahe.apply(im),
            cv2.adaptiveThreshold(im,255,cv2.ADAPTIVE_THRESH_GAUSSIAN_C,cv2.THRESH_BINARY,11,5)]
- candidates=[text]+[reader.read(v) for v in variants]
+ candidates=[text]
+ for v in variants:
+  candidates.append(reader.read(v));keys.append(reader.last_key)
  def quality(txt):
   return sum({'exact':5,'excluded_notice':5,'attribute':3,'fuzzy':2}.get(resolve(raw,names,families)[1],0)+(verb=='획득') for raw,qty,verb in messages(txt))
  best=max(candidates,key=lambda txt:(quality(txt),candidates.count(txt)))
- return (best,([im]+variants)[candidates.index(best)]) if return_image else best
+ return (best,keys[candidates.index(best)]) if return_image else best
 
 
 HANJA_LABELS=('土','水','火','雷','風','OTHER')
@@ -559,23 +656,19 @@ class HanjaV3:
   except Exception as exc:
    self.disabled=True;print('Hanja V3 disabled:',repr(exc),flush=True)
   return None
- def recover(self,reader,text,im,raw,names,families):
+ def recover(self,reader,text,key,raw,names,families):
   # Only a localized, invalid single-character suffix in a complete pickup message.
   matches=[m for m in HANJA_PICKUP.finditer(text) if m[2] not in HANJA_LABELS[:5]]
   if not matches:return {}
-  w=max(32,min(1600,round(im.shape[1]*reader.h/im.shape[0])))
-  resized=cv2.resize(im,(w,reader.h),interpolation=cv2.INTER_CUBIC)
-  fixed=reader.input.shape[3]
-  if isinstance(fixed,int):resized=cv2.resize(resized,(fixed,reader.h))
-  key=hashlib.sha256(resized.tobytes()+str(resized.shape).encode()).digest()
+  if key is None:return {}
   entry=reader.spans.get(key)
   if entry is None or entry[0]!=text:return {}
-  spans=entry[1];result={}
+  spans=entry[1];result={};raw_digest=hashlib.sha256(raw.tobytes()).digest()
   for m in matches:
    original=norm(m[1]+'('+m[2]+')');rows,kind=resolve(original,names,families)
    if kind!='attribute' or m.start(2)>=len(spans):continue
    a,b=spans[m.start(2)];a*=raw.shape[1];b*=raw.shape[1]
-   ck=(hashlib.sha256(raw.tobytes()).digest(),raw.shape,a,b)
+   ck=(raw_digest,raw.shape,a,b)
    if ck not in self.cache:
     self.cache[ck]=self.classify(raw,a,b)
     if len(self.cache)>512:self.cache.popitem(last=False)
@@ -600,11 +693,30 @@ def retry_pickup(reader,im,names,families):
 def row_signature(im):
  return cv2.resize(im,(128,16),interpolation=cv2.INTER_AREA).astype(np.float32)
 
+def included_record(r):
+ return r[3] in ('trial_counted','unpriced') or (r[3]=='review' and r[1]=='현자의원석 (미확정)')
+
+def archive_records(records,active_ids,t,sums,quantities,writer):
+ # Reviews may change while tracked; visual recovery checks a nearby 5s window.
+ for rid,r in list(records.items()):
+  if rid in active_ids or t-max(r[0],r[9])<=10:continue
+  if included_record(r):
+   sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
+  writer.writerow(r);del records[rid]
+
+def filter_restart_rows(current,visible,restart_rows,last_visible,was_paused,paused,gap,crossed):
+ if gap or (was_paused and not paused) or crossed:restart_rows.update(last_visible)
+ if paused:restart_rows.update(visible)
+ restart_rows.intersection_update(visible)
+ return [r for r in current if (r[0],r[1]) not in restart_rows]
+
 def main():
  cv2.setNumThreads(1)
  p=argparse.ArgumentParser();p.add_argument('video',nargs='?');p.add_argument('--live',action='store_true');p.add_argument('--output',default='results_v19');p.add_argument('--limit',type=float,default=0);p.add_argument('--no-ocr',action='store_true');p.add_argument('--bridge',action='store_true');a=p.parse_args()
  out=pathlib.Path(a.output);out.mkdir(exist_ok=True,parents=True)
- started=time.perf_counter();reader=None if a.no_ocr else Reader();names=database();families=element_families(names);T,M,G=load();tracker=IconTracker();hanja=HanjaV3();tracks=[];next_id=0
+ diagnostics=not a.live or os.environ.get('CEX_DIAGNOSTICS','0')=='1'
+ legacy_sage_color=os.environ.get('CEX_LEGACY_SAGE_COLOR','0')=='1'
+ started=time.perf_counter();reader=None if a.no_ocr else Reader();names=database();families=element_families(names);T,M,G=load(names.db_rows);tracker=IconTracker();hanja=HanjaV3();tracks=[];next_id=0
  lookup=collections.defaultdict(list)
  for i,group in enumerate(G):
   for item in group:lookup[norm(item['name'])].append(i)
@@ -617,7 +729,7 @@ def main():
   if not a.video:p.error('video path or --live required')
   cap=cv2.VideoCapture(a.video);fps=cap.get(cv2.CAP_PROP_FPS)
  if fps<=0:raise RuntimeError('Cannot open video')
- step=max(1,round(fps/15));n=0;total=0;counts=collections.Counter();prev=[];last_seen=0;events=0;row_count=0;t=0;records={};retries=0;recovered=0;excluded=collections.Counter()
+ step=max(1,round(fps/15));n=0;total=0;counts=collections.Counter();events=0;row_count=0;t=0;records={};retries=0;recovered=0;excluded=collections.Counter()
  attribute_memory={};attribute_inferred=0;attribute_unresolved=0;attribute_backfilled=0
  baseline={}; restart_rows=set();last_frame_t=None;last_visible=set();was_paused=True
  def pause_state():
@@ -630,12 +742,17 @@ def main():
   state=json.loads((out/'live.json').read_text(encoding='utf-8'))
   baseline={r['name']:r for r in state['items']};total=state['total']
   restart_rows={tuple(r) for r in state.get('visible',[])}
- diag=out/'diagnostics';diag.mkdir(exist_ok=True);saved=set();pending={};finished=set();last_payload=None;last_heartbeat=-100;records_revision=0;aggregate_revision=-1;aggregate_items=[];visual=[];visual_id=0;retry_budget_at=-100
+ diag=out/'diagnostics'
+ if diagnostics:diag.mkdir(exist_ok=True)
+ saved=set();pending={};finished=set();last_payload=None;last_heartbeat=-100;records_revision=0;aggregate_revision=-1;aggregate_items=[];visual=[];visual_id=0;retry_budget_at=-100
+ deferred=[];paused_crop=None;paused_current=None
+ archived_sums=collections.Counter({k:v['subtotal'] for k,v in baseline.items()})
+ archived_quantities=collections.Counter({k:v['quantity'] for k,v in baseline.items()})
  def snapshot(key,img):
-  if key not in saved and len(saved)<300 and (key.startswith('review_') or len(saved)<240):
+  if diagnostics and key not in saved and len(saved)<300 and (key.startswith('review_') or len(saved)<240):
    ok,buf=cv2.imencode('.png',img)
    if ok:buf.tofile(str(diag/(key+'.png')));saved.add(key)
- with open(out/'ocr_scans.csv','w',encoding='utf-8-sig',newline='') as f,open(out/'events.csv','w',encoding='utf-8-sig',newline='') as e:
+ with open(out/'ocr_scans.csv' if diagnostics else os.devnull,'w',encoding='utf-8-sig',newline='') as f,open(out/'events.csv','w',encoding='utf-8-sig',newline='') as e:
   w=csv.writer(f);w.writerow(['seconds','y','text']);ew=csv.writer(e);ew.writerow(['seconds','name','quantity','status','subtotal','row_id','icon_id','icon_score','icon_margin','last_verification_seconds','raw_name','resolution_kind']);f.flush();e.flush();print("OCR scan loop ready",flush=True)
   try:
    while cap.grab():
@@ -651,39 +768,47 @@ def main():
       continue
      break
     frame=frame if frame.shape[:2]==(768,1024) else cv2.resize(frame,(1024,768));crop=frame[66:200,:460];current=[];observed=[]
+    starting_paused,starting_stamp=pause_state()
+    if a.bridge and a.live and cap.frame_wall<starting_stamp:starting_paused=True
     icons=tracker.observe(frame,t)
-    for icon in icons:
-     if not icon['claimed'] and icon['id'] not in pending and icon['id'] not in finished and icon.get('observations',0)>=3:pending[icon['id']]=(t,icon['crop'].copy(),frame[7:105,300:725].copy())
-    for y,im,raw_image in lines(crop,include_raw=True):
-     row_count+=1
-     if not a.live and row_count<=100:cv2.imencode('.png',im)[1].tofile(str(out/f'row_{row_count:04d}.png'))
-     if reader is None:continue
-     try:
-      text,selected_image=recognize_row(reader,im,names,families,return_image=True)
-      restored=hanja.recover(reader,text,selected_image,raw_image,names,families)
-      w.writerow([round(t,2),y,text])
-     except Exception:
-      traceback.print_exc();continue
-     parsed=messages(text)
-     observed.append((y,im.copy(),parsed))
-     for raw,qty,verb in parsed:
-      rows,kind=resolve(raw,names,families);name=rows[0]['name'] if rows and kind!='attribute' else raw
-      if kind=='excluded_notice':name=re.sub(r'\(?(?:거래[불물]가|어래불가)(?:\)|키|기)?$','',norm(raw))+'(거래불가)' 
-      current.append((name,qty,kind,verb,value(rows),y,rows,raw,restored.get(norm(raw))))
+    if diagnostics and not starting_paused:
+     for icon in icons:
+      if not icon['claimed'] and icon['id'] not in pending and icon['id'] not in finished and icon.get('observations',0)>=3:pending[icon['id']]=(t,icon['crop'].copy(),frame[7:105,300:725].copy())
+    if starting_paused and paused_crop is not None and np.array_equal(crop,paused_crop):
+     current=list(paused_current)
+    else:
+     complete=True
+     for y,im,raw_image in lines(crop,include_raw=True):
+      row_count+=1
+      if not a.live and row_count<=100:cv2.imencode('.png',im)[1].tofile(str(out/f'row_{row_count:04d}.png'))
+      if reader is None:continue
+      try:
+       text,key=recognize_row(reader,im,names,families,return_image=True)
+       restored=hanja.recover(reader,text,key,raw_image,names,families)
+       if diagnostics:w.writerow([round(t,2),y,text])
+      except Exception:
+       complete=False;traceback.print_exc();continue
+      parsed=messages(text)
+      # 'im' is an owned row array, never a view of a reused capture or model-input buffer.
+      observed.append((y,im,parsed))
+      for raw,qty,verb in parsed:
+       rows,kind=resolve(raw,names,families);name=rows[0]['name'] if rows and kind!='attribute' else raw
+       if kind=='excluded_notice':name=re.sub(r'\(?(?:거래[불물]가|어래불가)(?:\)|키|기)?$', '', norm(raw))+'(거래불가)'
+       current.append((name,qty,kind,verb,value(rows),y,rows,raw,restored.get(norm(raw))))
+     if starting_paused and complete and not diagnostics:
+      paused_crop=crop.copy();paused_current=list(current)
+     else:paused_crop=None;paused_current=None
     visible={(name,qty) for name,qty,*_ in current}
     paused,changed=pause_state()
     if a.bridge and a.live and cap.frame_wall<changed:paused=True
-    if last_frame_t is not None and t-last_frame_t>2.5:
-     restart_rows.update(last_visible)
-     print("Capture gap:",round(t-last_frame_t,2),"seconds",flush=True)
-    if was_paused and not paused:restart_rows.update(last_visible)
-    if a.bridge and a.live and not paused and last_frame_t is not None and changed>cap.frame_wall-(t-last_frame_t):restart_rows.update(last_visible)
-    if paused:restart_rows.update(visible)
-    restart_rows.intersection_update(visible)
-    current=[r for r in current if (r[0],r[1]) not in restart_rows]
+    gap=last_frame_t is not None and t-last_frame_t>2.5
+    if gap:print("Capture gap:",round(t-last_frame_t,2),"seconds",flush=True)
+    crossed=a.bridge and a.live and not paused and last_frame_t is not None and changed>cap.frame_wall-(t-last_frame_t)
+    current=filter_restart_rows(current,visible,restart_rows,last_visible,was_paused,paused,gap,crossed)
     last_visible=visible;last_frame_t=t;was_paused=paused
     if paused:
      tracks=[];pending.clear();visual=[]
+    if not paused:paused_crop=None;paused_current=None
     if not paused and reader is not None:
      seen_visual=set()
      for y,im,parsed in observed:
@@ -728,6 +853,9 @@ def main():
       if subtotal:total+=subtotal;counts[name]+=qty
      visual=visual[-80:]
     tracks=[q for q in tracks if t-q['last']<=2.5]
+    live_icon_ids={q['id'] for q in icons}
+    if deferred and not any(icon['id'] in live_icon_ids and not icon['claimed'] for _,candidates in deferred for icon,_ in candidates):deferred.clear()
+    elif len(deferred)>=64:settle_deferred(deferred,icons,T,M)
     used=set()
     for name,qty,kind,verb,price,y,rows,raw,hanja_name in current:
      candidates=[q for q in tracks if q['id'] not in used and (q['name']==name or ((kind=='attribute' or q.get('kind')=='attribute') and family_key_for(q['name'])==family_key_for(name))) and q['qty']==qty]
@@ -749,19 +877,16 @@ def main():
      same_price=kind=='attribute' and equal_family(rows)
      best=0.;icon_id='';margin=0.;winner=None
      idx=sorted({i for row in rows for i in lookup.get(norm(row['name']),[])})
-     if idx and not (kind=='exact' and len(rows)==1 and '주술비법' in norm(name)):
-      for icon in icons:
-       if icon['claimed']:continue
-       key=tuple(idx)
-       cache=icon.setdefault('scores',{})
-       if key not in cache:cache[key]=artwork_scores(icon['crop'],T,M,idx)
-       scores=cache[key];order=np.argsort(scores)[::-1]
-       score=float(scores[order[0]])
-       if score>best:
-        best=score;icon_id=icon['id'];winner=idx[order[0]]
-        margin=score-float(scores[order[1]]) if len(order)>1 else 1.
+     # Exact canonical pickups do not use matching for the amount, only icon ownership.
+     # Defer that ownership check; resolve it in original order before any ambiguous pickup.
+     safe_exact=kind=='exact' and len(rows)==1 and verb=='획득' and price>0 and norm(raw)==norm(rows[0]['name'])
+     defer_exact=safe_exact and not diagnostics
+     skip_art=kind=='exact' and len(rows)==1 and '주술비법' in norm(name)
+     if idx and not skip_art and not defer_exact:
+      settle_deferred(deferred,icons,T,M)
+      best,icon_id,margin,winner=match_artwork([(icon,icon['crop']) for icon in icons],T,M,idx)
      verified=best>=.90 and margin>=.06
-     if not verified and family_key=='현자의원석' and len(idx)>=2:
+     if legacy_sage_color and not verified and family_key=='현자의원석' and len(idx)>=2:
       color_candidates=[]
       for icon in icons:
        if icon['claimed']:continue
@@ -835,6 +960,9 @@ def main():
        if not paused:attribute_memory[family_key]=name
      now_paused,changed=pause_state()
      if paused or now_paused or (a.bridge and a.live and cap.frame_wall<changed):status='paused'
+     if defer_exact and status=='trial_counted' and idx and not skip_art:
+      candidates=[(icon,icon['crop']) for icon in icons if not icon['claimed']]
+      if candidates:deferred.append((idx,candidates))
      if verified and status=='trial_counted':
       for icon in icons:
        if icon['id']==icon_id:icon['claimed']=True
@@ -851,28 +979,29 @@ def main():
      if old is None or status!='review' or best>old[7] or (sage and old[1]!='현자의원석 (미확정)'):records[q['id']]=record;records_revision+=1
      if status=='review':snapshot(f'review_{q["id"]}',crop[max(0,y-3):min(crop.shape[0],y+24)])
      print(t,name,status,flush=True)
-    for icon in icons:
-     if icon['claimed']:pending.pop(icon['id'],None);finished.add(icon['id'])
-    for iid,(at,art,screen) in list(pending.items()):
-     if t-at>=10:
-      snapshot(f'unclaimed_{iid}_{at:.2f}_icon',art);snapshot(f'unclaimed_{iid}_{at:.2f}_screen',screen);pending.pop(iid,None);finished.add(iid)
+    if diagnostics:
+     for icon in icons:
+      if icon['claimed']:pending.pop(icon['id'],None);finished.add(icon['id'])
+     for iid,(at,art,screen) in list(pending.items()):
+      if t-at>=10:
+       snapshot(f'unclaimed_{iid}_{at:.2f}_icon',art);snapshot(f'unclaimed_{iid}_{at:.2f}_screen',screen);pending.pop(iid,None);finished.add(iid)
+     finished.intersection_update(live_icon_ids)
+    archive_records(records,{q['id'] for q in tracks},t,archived_sums,archived_quantities,ew)
     if a.bridge:
-     if True:
-      if aggregate_revision!=records_revision:
-       sums=collections.Counter({k:v["subtotal"] for k,v in baseline.items()}); quantities=collections.Counter({k:v["quantity"] for k,v in baseline.items()})
-       for r in records.values():
-        if r[3] in ('trial_counted','unpriced') or (r[3]=='review' and r[1]=='현자의원석 (미확정)'):
-         sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
-       tmp=out/'live.tmp'
-       aggregate_items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]
-       aggregate_revision=records_revision
-      payload=json.dumps(dict(total=total,visible=sorted(visible),items=aggregate_items),ensure_ascii=False)
-      if payload!=last_payload:
-       tmp.write_text(payload,encoding='utf-8')
-       try:os.replace(tmp,out/'live.json');last_payload=payload
-       except PermissionError:pass
+     if aggregate_revision!=records_revision:
+      sums=archived_sums.copy();quantities=archived_quantities.copy()
+      for r in records.values():
+       if included_record(r):
+        sums[r[1]]+=r[4];quantities[r[1]]+=r[2]
+      aggregate_items=[dict(name=k,quantity=v,subtotal=sums[k]) for k,v in quantities.items()]
+      aggregate_revision=records_revision
+     payload=json.dumps(dict(total=total,visible=sorted(visible),items=aggregate_items),ensure_ascii=False)
+     if payload!=last_payload:
+      tmp=out/'live.tmp';tmp.write_text(payload,encoding='utf-8')
+      try:os.replace(tmp,out/'live.json');last_payload=payload
+      except PermissionError:pass
     if a.bridge and time.monotonic()-last_heartbeat>=1:(out/"heartbeat.txt").touch();last_heartbeat=time.monotonic()
-    if a.live:cap.report(total,counts,events)
+    if a.live:cap.report(total,events)
     elif n%(step*60)==0:print('Scanning',round(t,1),'rows',row_count,flush=True)
   except KeyboardInterrupt:
    print('Stopping; saving results...',flush=True)
@@ -887,6 +1016,6 @@ def main():
 if __name__=='__main__':
  try:main()
  except Exception:
-  import traceback
   traceback.print_exc()
   raise
+
