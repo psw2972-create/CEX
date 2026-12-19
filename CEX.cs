@@ -120,6 +120,23 @@ public class CEX : Form {
  bool workerExitLogged;
  void StopDrop(){if(dropWorker!=null){try{if(!dropWorker.HasExited){dropWorker.Kill();dropWorker.WaitForExit(2000);}}catch{}dropWorker.Dispose();dropWorker=null;}}
  void ReadDrop(){if(uptime.ElapsedMilliseconds<nextDropRead)return;nextDropRead=uptime.ElapsedMilliseconds+1000;try{if(dropFolder==null)return;if(uptime.ElapsedMilliseconds>=nextWorkerRetry){string hb=Path.Combine(dropFolder,"heartbeat.txt");bool stale=uptime.ElapsedMilliseconds-workerStarted>60000&&(!File.Exists(hb)||DateTime.UtcNow-File.GetLastWriteTimeUtc(hb)>TimeSpan.FromSeconds(60));if(dropWorker==null||dropWorker.HasExited||stale){Log("OCR watchdog restarting worker");StopDrop();LaunchDrop();}}if(dropWorker!=null&&dropWorker.HasExited&&!workerExitLogged){workerExitLogged=true;Log("OCR worker exited: "+dropWorker.ExitCode+" session "+dropFolder);}string p=Path.Combine(dropFolder,"live.json");if(!File.Exists(p))return;string payload=File.ReadAllText(p);if(payload==lastDropJson)return;var state=Json().Deserialize<DropState>(payload);if(state!=null){rawDrop=state;Reprice();lastDropJson=payload;}}catch(Exception e){Log("Drop read: "+e.Message);}}
+ readonly BaekchilReminder baekchil = new BaekchilReminder(Path.GetDirectoryName(OpacityPath()));
+ bool baekchilEnabled;
+ void ShowBaekchilReminder(){
+  try {
+   baekchilEnabled = baekchil.Enabled;
+   baekchil.OnStartup(DateTime.Now, text => tray.ShowBalloonTip(5000,"CUCKOO",text,ToolTipIcon.Info));
+  } catch(Exception ex) { Log("Baekchil startup: "+ex.Message); }
+ }
+ void ToggleBaekchil(){
+  try {
+   baekchil.Enabled = !baekchilEnabled;
+   baekchilEnabled = baekchil.Enabled;
+  } catch(Exception ex) {
+   Log("Baekchil settings: "+ex.Message);
+   MessageBox.Show("백칠퀘 알림 설정을 저장하지 못했습니다.","CUCKOO",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+  }
+ }
  NotifyIcon tray; bool quitting=false, overlayEnabled=true;
  Timer timer=new Timer(),keyTimer=new Timer(); double ratio=0; bool hasValue=false;
  int battles=0; Stopwatch missingTime=new Stopwatch(); bool fieldSeen=false, pendingBattle=false;
@@ -193,7 +210,7 @@ public class CEX : Form {
  tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v0.6.39";tray.Visible=true;
  tray.MouseUp+=(a,b)=>{if(b.Button==MouseButtons.Right)OpenTray();};
  tray.MouseDoubleClick+=(a,b)=>{if(b.Button==MouseButtons.Left)OpenOpacitySettings();};
- LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
+ LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{ShowBaekchilReminder();Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
 
  int opacityPercent=100;
  Form opacitySettings;
@@ -293,8 +310,10 @@ public class CEX : Form {
  Txt(g,"캡처: "+owner.CaptureMode(),12,Muted,36,280);Right(g,"초기화",13,Ink,482,280);
  Section(g,324,78,"오버레이 위치");Choice(g,new Rectangle(36,358,218,32),"외부 상단 고정",owner.positionMode==0);Choice(g,new Rectangle(266,358,218,32),"자유 배치",owner.positionMode==2);
  Section(g,410,112,"오버레이 표시 항목");string[] names={"포만감","사냥 시간","평균 전투 시간","전투 횟수","누적 금액","시간당 금액"};for(int i=0;i<6;i++){int xx=36+i%3*151,checkY=444+i/3*34;bool on=(owner.displayMask&(1<<i))!=0;Fill(g,new Rectangle(xx,checkY,144,30),PanelColor,8);Fill(g,new Rectangle(xx+8,checkY+7,16,16),on?Accent:Muted,4);if(on)Center(g,"✓",new Rectangle(xx+8,checkY+7,16,16),Selected,13);else Fill(g,new Rectangle(xx+10,checkY+9,12,12),PanelColor,3);Txt(g,names[i],13,Ink,xx+29,checkY+6);}
- Section(g,530,142,"기타 설정");Txt(g,"클라이언트 전환",14,Ink,36,566);Choice(g,new Rectangle(330,560,72,28),owner.cycleEnabled?"ON":"OFF",owner.cycleEnabled);Choice(g,new Rectangle(410,560,74,28),owner.cycleKey==Keys.Oemtilde?"`":owner.cycleKey.ToString(),false);Txt(g,"클라이언트 위치 자동 복원",14,Ink,36,600);Choice(g,new Rectangle(410,594,74,28),owner.restoreEnabled?"ON":"OFF",owner.restoreEnabled);Txt(g,"비활성화 시 오버레이 자동 숨기기",14,Ink,36,634);Choice(g,new Rectangle(410,628,74,28),owner.hideInactive?"ON":"OFF",owner.hideInactive);
- Section(g,680,70,"테마");Choice(g,new Rectangle(36,710,218,30),"블랙 테마",!owner.lightTheme);Choice(g,new Rectangle(266,710,218,30),"화이트 테마",owner.lightTheme);return;}
+ Section(g,530,172,"기타 설정");Txt(g,"클라이언트 전환",14,Ink,36,566);Choice(g,new Rectangle(330,560,72,28),owner.cycleEnabled?"ON":"OFF",owner.cycleEnabled);Choice(g,new Rectangle(410,560,74,28),owner.cycleKey==Keys.Oemtilde?"`":owner.cycleKey.ToString(),false);Txt(g,"클라이언트 위치 자동 복원",14,Ink,36,600);Choice(g,new Rectangle(410,594,74,28),owner.restoreEnabled?"ON":"OFF",owner.restoreEnabled);Txt(g,"비활성화 시 오버레이 자동 숨기기",14,Ink,36,634);Choice(g,new Rectangle(410,628,74,28),owner.hideInactive?"ON":"OFF",owner.hideInactive);
+ Txt(g,"백칠퀘 알림",14,Ink,36,668);Txt(g,"금·일 첫 실행 시",12,Muted,156,669);
+ Choice(g,BaekchilButton,owner.baekchilEnabled?"ON":"OFF",owner.baekchilEnabled);
+ Section(g,710,42,"테마");Choice(g,new Rectangle(112,716,180,30),"블랙 테마",!owner.lightTheme);Choice(g,new Rectangle(304,716,180,30),"화이트 테마",owner.lightTheme);return;}
  var rows=new System.Collections.Generic.List<DropItem>(owner.dropState.items??new DropItem[0]);int qty=0;foreach(var r in rows)qty+=r.quantity;
  string[] labels={"누적 금액","시간당 금액","획득 아이템","사냥 시간"};string[] vals={owner.dropTotal.ToString("N0")+"냥",owner.hourlyMinute==0?"--":owner.hourly.ToString("N0")+"냥",qty+"개 / "+rows.Count+"종",owner.HuntText()};
  for(int i=0;i<4;i++){int x=24+i%2*242,y=148+i/2*90;Fill(g,new Rectangle(x,y,230,80),PanelColor);Txt(g,labels[i],14,Muted,x+14,y+10,true);Txt(g,vals[i],Math.Min(24,205f/Math.Max(1,vals[i].Length)*1.65f),(i<2||(i==3&&owner.MeasurementPaused()))?owner.Gold():Ink,x+12,y+36,true);}
@@ -304,9 +323,11 @@ public class CEX : Form {
  foreach(var r in rows){if(yy+104>=418&&yy<720){Fill(g,new Rectangle(24,yy,472,104),PanelColor);Fill(g,new Rectangle(36,yy+10,50,50),Selected);var im=Img(r.name);if(im!=null)g.DrawImage(im,new Rectangle(38,yy+12,46,46));Txt(g,r.name,16,Ink,98,yy+10,true);string unit="단가 "+(r.subtotal/Math.Max(1,r.quantity)).ToString("N0")+"냥";Color pc=owner.prices.ContainsKey(r.name)?Accent:Muted;Txt(g,unit,13,pc,98,yy+35);int px;using(var ff=new Font("Malgun Gothic",14,FontStyle.Bold,GraphicsUnit.Pixel))px=98+(int)g.MeasureString(unit,ff).Width+5;using(var pen=new Pen(pc,1.6f)){pen.LineJoin=LineJoin.Round;int py=yy+38;g.DrawPolygon(pen,new[]{new Point(px,py+14),new Point(px+1,py+9),new Point(px+10,py),new Point(px+14,py+4),new Point(px+5,py+13)});g.DrawLine(pen,px+7,py+3,px+11,py+7);g.DrawLine(pen,px+1,py+9,px+5,py+13);}if(yy+35>=418&&yy+55<=720)editHits[new Rectangle(px-4,yy+30,24,28)]=r;Right(g,"×"+r.quantity,20,Ink,482,yy+17,true);Txt(g,"상재 합계",13,Muted,38,yy+76);Right(g,r.subtotal.ToString("N0")+"냥",19,owner.Gold(),482,yy+70,true);}yy+=112;}
  g.Restore(state);if(rows.Count*112>302){int sh=Math.Max(18,302*302/(rows.Count*112));int sy=418+(302-sh)*scroll/(rows.Count*112-302);Fill(g,new Rectangle(501,418,5,302),PanelColor,4);Fill(g,new Rectangle(501,sy,5,sh),Muted,4);}if(rows.Count==0)Center(g,"아직 획득한 아이템이 없습니다.",new Rectangle(24,450,472,100),Muted);Txt(g,"드랍 기록 · "+(owner.MeasurementPaused()?"일시정지 ("+owner.hotkey+")":owner.dropWorker!=null&&!owner.dropWorker.HasExited?"인식 프로세스 실행 중":"인식 프로세스 중지"),12,Muted,24,734);
  }
+ static readonly Rectangle BaekchilButton = new Rectangle(410,662,74,28);
  void Slide(int x){owner.SetOpacityPercent(Math.Max(20,Math.Min(100,((20+(int)Math.Round((x-36)*80.0/448)+2)/5)*5)));Invalidate();}
  protected override void OnMouseDown(MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;Point p=Logical(e.Location);if(new Rectangle(464,16,40,48).Contains(p)){closePressed=true;Capture=true;return;}if(new Rectangle(420,16,40,48).Contains(p)){resetPressed=true;Capture=true;return;}if(new Rectangle(376,16,40,48).Contains(p)){eyePressed=true;Capture=true;return;}if(new Rectangle(288,16,40,48).Contains(p)){owner.AssignKey();Invalidate();return;}if(new Rectangle(332,16,40,48).Contains(p)){owner.TogglePause();Invalidate();return;}if(p.Y<80){windowDrag=true;windowOffset=e.Location;Capture=true;return;}if(p.Y>=88&&p.Y<=130){tab=p.X<180?0:p.X<340?1:2;scroll=0;search.Visible=tab==2;Invalidate();return;}foreach(var hit in editHits)if(hit.Key.Contains(p)){owner.EditPrice(hit.Value.name,hit.Value.subtotal/Math.Max(1,hit.Value.quantity));Invalidate();return;}if(tab==2)return;if(tab==1){if(p.Y>=372&&p.Y<=404&&p.X>=280){sort=Math.Min(2,(p.X-280)/73);scroll=0;Invalidate();}return;}
- if(p.Y>=201&&p.Y<=225){dragging=true;Capture=true;Slide(p.X);return;}if(p.Y>=232&&p.Y<=264&&p.X>=36&&p.X<484){owner.SetOpacityPercent(40+Math.Min(3,(p.X-36)/114)*20);}else if(p.Y>=274&&p.Y<=310&&p.X>420)owner.SetOpacityPercent(100);else if(p.Y>=358&&p.Y<=390&&p.X>=36&&p.X<484){int n=p.X<260?0:2;owner.positionMode=n;if(n==2){owner.freePosition=owner.Location;owner.freeSaved=true;}owner.EnsureClickThrough();owner.SavePrefs();owner.Tick();}else if(p.Y>=444&&p.Y<508){for(int i=0;i<6;i++)if(new Rectangle(36+i%3*151,444+i/3*34,144,30).Contains(p)){int m=owner.displayMask^(1<<i);if(m!=0){owner.displayMask=m;owner.SavePrefs();owner.Invalidate();}break;}}else if(p.Y>=710&&p.Y<=740){owner.lightTheme=p.X>=260;owner.ApplyTheme();owner.SavePrefs();}else if(p.Y>=560&&p.Y<=588&&p.X>=330){if(p.X>=410)owner.AssignKey(true);else{owner.cycleEnabled=!owner.cycleEnabled;owner.SaveMulti();}}else if(p.Y>=594&&p.Y<=622&&p.X>=410){owner.restoreEnabled=!owner.restoreEnabled;owner.SaveMulti();}else if(new Rectangle(410,628,74,28).Contains(p)){owner.hideInactive=!owner.hideInactive;owner.SavePrefs();owner.Tick();}Invalidate();}
+ if(p.Y>=201&&p.Y<=225){dragging=true;Capture=true;Slide(p.X);return;}if(p.Y>=232&&p.Y<=264&&p.X>=36&&p.X<484){owner.SetOpacityPercent(40+Math.Min(3,(p.X-36)/114)*20);}else if(p.Y>=274&&p.Y<=310&&p.X>420)owner.SetOpacityPercent(100);else if(p.Y>=358&&p.Y<=390&&p.X>=36&&p.X<484){int n=p.X<260?0:2;owner.positionMode=n;if(n==2){owner.freePosition=owner.Location;owner.freeSaved=true;}owner.EnsureClickThrough();owner.SavePrefs();owner.Tick();}else if(p.Y>=444&&p.Y<508){for(int i=0;i<6;i++)if(new Rectangle(36+i%3*151,444+i/3*34,144,30).Contains(p)){int m=owner.displayMask^(1<<i);if(m!=0){owner.displayMask=m;owner.SavePrefs();owner.Invalidate();}break;}}else if(BaekchilButton.Contains(p)){owner.ToggleBaekchil();}
+ else if(new Rectangle(112,716,180,30).Contains(p)||new Rectangle(304,716,180,30).Contains(p)){owner.lightTheme=p.X>=304;owner.ApplyTheme();owner.SavePrefs();}else if(p.Y>=560&&p.Y<=588&&p.X>=330){if(p.X>=410)owner.AssignKey(true);else{owner.cycleEnabled=!owner.cycleEnabled;owner.SaveMulti();}}else if(p.Y>=594&&p.Y<=622&&p.X>=410){owner.restoreEnabled=!owner.restoreEnabled;owner.SaveMulti();}else if(new Rectangle(410,628,74,28).Contains(p)){owner.hideInactive=!owner.hideInactive;owner.SavePrefs();owner.Tick();}Invalidate();}
  protected override void OnMouseMove(MouseEventArgs e){if(windowDrag){Location=new Point(Cursor.Position.X-windowOffset.X,Cursor.Position.Y-windowOffset.Y);}else if(dragging)Slide(Logical(e.Location).X);else{Point p=Logical(e.Location);int hit=new Rectangle(420,16,40,48).Contains(p)?1:new Rectangle(376,16,40,48).Contains(p)?2:0;if(hit!=tipShown){tipShown=hit;resetTip.Hide(this);if(hit!=0)resetTip.Show(hit==1?"사냥 및 상재 기록 초기화":owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시",this,e.X,e.Y+18,1800);}Cursor=hit!=0?Cursors.Hand:Cursors.Default;}}
  protected override void OnMouseUp(MouseEventArgs e){bool close=closePressed&&new Rectangle(464,16,40,48).Contains(Logical(e.Location));bool reset=resetPressed&&new Rectangle(420,16,40,48).Contains(Logical(e.Location));bool eye=eyePressed&&new Rectangle(376,16,40,48).Contains(Logical(e.Location));eyePressed=false;closePressed=false;resetPressed=false;dragging=false;windowDrag=false;Capture=false;if(close)Close();else if(eye){owner.TrayAction(0);resetTip.Hide(this);tipShown=0;Invalidate();}else if(reset){owner.ResetRecords();scroll=0;Invalidate();}}
  protected override void OnMouseWheel(MouseEventArgs e){if(tab==1||tab==2){scroll=Math.Max(0,scroll-e.Delta/120*(tab==2?64:112));Invalidate();}}
@@ -540,3 +561,32 @@ internal static class CexUpdate {
  class Client:System.Net.WebClient{protected override System.Net.WebRequest GetWebRequest(Uri u){var r=base.GetWebRequest(u);r.Timeout=8000;var h=r as System.Net.HttpWebRequest;if(h!=null)h.ReadWriteTimeout=8000;return r;}}
 }
 
+
+// Startup only. The app mutex serializes launches; the date survives updates and hunt resets.
+internal sealed class BaekchilReminder {
+ readonly string folder;
+ string DisabledPath { get { return Path.Combine(folder, "baekchil.off"); } }
+ public BaekchilReminder(string directory) { folder = directory; }
+ public bool Enabled {
+  get { return !File.Exists(DisabledPath); }
+  set {
+   Directory.CreateDirectory(folder);
+   if (value) File.Delete(DisabledPath);
+   else File.WriteAllText(DisabledPath, "off");
+  }
+ }
+
+ public void OnStartup(DateTime localTime, Action<string> notify) {
+  if (localTime.DayOfWeek != DayOfWeek.Friday && localTime.DayOfWeek != DayOfWeek.Sunday) return;
+  if (!Enabled) return;
+  string day = localTime.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+  Directory.CreateDirectory(folder);
+  string path = Path.Combine(folder, "baekchil-last.txt");
+  if (File.Exists(path) && File.ReadAllText(path).Trim() == day) return;
+
+  // Persist before dispatch so a quick exit cannot produce a second notification.
+  File.WriteAllText(path, day);
+  try { notify("백칠퀘"); }
+  catch { File.Delete(path); throw; }
+ }
+}
