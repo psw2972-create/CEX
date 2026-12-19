@@ -179,9 +179,34 @@ public partial class CEX : Form {
  int[,] border={{13,12,110,104,96},{25,12,115,108,99},{49,12,117,112,102},{55,12,118,110,102},{61,12,123,115,106},{13,14,123,116,107},{19,16,158,151,135},{59,16,123,117,111},{13,18,108,102,92},{69,18,113,106,96},{69,20,110,101,91},{69,24,111,103,92},{13,28,114,108,97},{69,34,148,142,126},{69,46,136,129,114},{25,54,97,92,82},{13,58,146,140,126},{21,58,135,130,113},{69,58,123,115,108},{21,62,126,121,103},{27,62,135,131,114},{39,62,151,148,134},{47,62,139,135,124},{69,62,128,122,111}};
  int best=0;
  for(int dy=-2;dy<=2;dy++)for(int dx=-2;dx<=2;dx++){int match=0;for(int i=0;i<border.GetLength(0);i++){Color p=b.GetPixel(border[i,0]+dx,border[i,1]+dy);if(Math.Abs(p.R-border[i,2])+Math.Abs(p.G-border[i,3])+Math.Abs(p.B-border[i,4])<65)match++;}if(match>best)best=match;}
- if(best<20)return false;
+ if(best<20&&!HasClockFrame(b))return false;
  int white=0;for(int y=26;y<51;y++)for(int x=28;x<53;x++){Color p=b.GetPixel(x,y);if(p.R>190&&p.G>190&&p.B>190)white++;}
  return white>=12&&white<=220;
+ }
+ // The clock is translucent. Resampling changes its absolute colors, but
+ // each side still has two bright rails separated by a dark line.
+ static bool ClockRails(Bitmap b,bool horizontal,int start,int edge){
+  int[] levels=new int[10];
+  for(int j=0;j<levels.Length;j++){
+   int pos=edge+j-3;
+   for(int k=start;k<start+32;k+=2)
+    levels[j]+=(horizontal?b.GetPixel(k,pos):b.GetPixel(pos,k)).G;
+  }
+  for(int i=2;i<=4;i++){
+   int first=levels[i],second=levels[i+3];
+   int low=Math.Min(first,second);
+   if(low>=16*50 && low-levels[i+2]>=16*20 &&
+      first-levels[i-1]>=16*15 && second-levels[i+5]>=16*15)return true;
+  }
+  return false;
+ }
+ static bool HasClockFrame(Bitmap b){
+  int sides=0;
+  if(ClockRails(b,true,25,9))sides++;
+  if(ClockRails(b,true,25,62))sides++;
+  if(ClockRails(b,false,22,13))sides++;
+  if(ClockRails(b,false,22,66))sides++;
+  return sides>=3;
  }
  static readonly int[,] ResultSamples=new int[,] {{10,18,87,47,47},{14,18,88,50,48},{18,18,78,48,42},{22,18,100,89,74},{26,18,137,126,110},{30,18,202,191,173},{34,18,204,192,175},{42,18,193,183,166},{46,18,193,183,167},{218,18,212,200,179},{222,18,217,205,187},{226,18,183,171,152},{230,18,181,173,151},{234,18,172,163,144},{238,18,119,111,95},{242,18,16,2,0},{246,18,107,69,62},{250,18,82,45,38},{10,23,86,45,43},{14,23,88,51,49},{18,23,52,22,16},{26,23,111,102,88},{30,23,182,174,158},{34,23,197,188,172},{38,23,201,191,174},{42,23,152,142,125},{46,23,178,168,152},{218,23,207,196,177},{222,23,207,196,176},{226,23,184,173,153},{230,23,147,135,118},{234,23,147,136,120},{238,23,137,126,112},{242,23,32,13,3},{246,23,89,50,44},{250,23,97,59,53},{10,28,78,36,35},{14,28,91,56,51},{18,28,88,60,53},{22,28,97,88,75},{30,28,180,172,155},{42,28,179,169,152},{46,28,186,176,160},{218,28,214,204,185},{222,28,192,183,162},{226,28,207,198,177},{230,28,200,189,171},{234,28,142,130,115},{238,28,123,111,98},{242,28,23,4,0},{246,28,85,46,39},{250,28,93,54,49},{10,33,79,37,38},{14,33,103,68,63},{18,33,51,23,16},{22,33,87,79,66},{26,33,141,133,119},{34,33,169,160,144},{38,33,181,171,155},{218,33,187,174,157},{222,33,179,166,149},{226,33,210,197,180},{234,33,165,154,137},{238,33,136,125,110},{242,33,15,0,0},{246,33,81,42,36},{250,33,92,53,48},{10,38,90,49,50},{14,38,88,51,47},{18,38,75,45,39},{22,38,76,68,55},{34,38,169,159,143},{42,38,169,159,143},{46,38,190,180,164},{218,38,221,207,189},{222,38,202,190,172},{226,38,193,180,163},{238,38,124,112,99},{242,38,25,6,0},{246,38,104,65,58},{250,38,93,54,49},{10,43,82,42,42},{14,43,97,60,55},{18,43,62,33,27},{22,43,77,71,57},{30,43,156,146,130},{46,43,188,178,162},{222,43,158,145,128},{226,43,173,161,143},{230,43,178,165,149},{234,43,146,133,118},{238,43,122,110,97},{242,43,17,0,0},{246,43,91,52,46},{250,43,82,44,38},{10,48,74,35,32},{14,48,93,56,52},{18,48,55,25,19},{22,48,70,64,50},{30,48,153,143,127},{34,48,198,188,172},{46,48,184,174,158},{218,48,186,171,152},{222,48,151,137,119},{226,48,186,172,154},{230,48,179,166,149},{234,48,156,143,127},{238,48,97,85,71},{242,48,34,15,3},{246,48,100,61,55},{250,48,91,52,47},{10,53,87,48,45},{14,53,89,52,48},{18,53,62,31,26},{22,53,74,66,54},{26,53,118,109,95},{30,53,153,141,126},{34,53,164,152,137},{42,53,153,143,127},{230,53,149,137,119},{234,53,142,129,113},{238,53,99,87,73},{242,53,17,2,0},{246,53,91,52,46},{250,53,88,50,44},{10,58,83,46,43},{14,58,94,59,54},{18,58,54,26,20},{22,58,73,63,54},{30,58,146,134,117},{218,58,158,144,125},{222,58,211,197,179},{230,58,156,142,125},{238,58,106,94,80},{242,58,44,26,14},{246,58,102,65,58},{250,58,75,39,33},{10,63,95,54,51},{14,63,89,54,49},{18,63,48,20,14},{34,63,140,127,110},{38,63,148,135,118},{42,63,171,158,141},{46,63,165,154,136},{218,63,121,106,89},{222,63,145,131,113},{230,63,191,177,159},{234,63,134,120,103},{238,63,134,121,106},{242,63,24,5,0},{246,63,83,46,39},{250,63,99,63,57},{10,68,70,27,24},{14,68,110,75,70},{18,68,49,18,14},{26,68,120,110,97},{30,68,160,148,131},{38,68,194,182,165},{46,68,157,146,128},{218,68,142,127,109},{222,68,151,137,119},{234,68,154,140,123},{238,68,93,80,65},{242,68,18,2,0},{246,68,90,53,46},{250,68,78,42,36},{10,73,80,37,34},{14,73,105,70,65},{18,73,54,26,20},{34,73,189,176,159},{38,73,175,162,145},{42,73,149,136,119},{218,73,121,106,89},{222,73,180,166,148},{226,73,158,144,126},{230,73,184,173,154},{234,73,165,154,137},{242,73,21,4,0},{246,73,87,50,43},{250,73,101,65,59},{10,78,78,35,33},{14,78,91,54,50},{18,78,80,55,48},{22,78,89,80,71},{26,78,131,121,109},{34,78,203,190,173},{38,78,200,187,170},{46,78,147,134,117},{226,78,194,180,163},{230,78,203,192,174},{234,78,147,135,119},{238,78,115,105,89},{242,78,10,0,0},{246,78,84,47,40},{250,78,90,54,48},{10,83,81,40,37},{14,83,98,60,56},{18,83,56,31,25},{22,83,92,83,74},{26,83,136,126,114},{30,83,169,156,139},{34,83,221,208,191},{38,83,183,171,154},{42,83,206,193,176},{46,83,154,141,124},{218,83,174,160,143},{222,83,172,158,141},{226,83,221,207,190},{234,83,178,166,150},{238,83,125,115,100},{242,83,18,1,0},{246,83,94,57,50},{250,83,84,48,42}};
  bool resultLatched=false, countedByResult=false; long lastResultSeen=-1;
@@ -496,7 +521,8 @@ public partial class CEX : Form {
  static void EnableDpiAwareness(){try{if(SetProcessDpiAwarenessContext(new IntPtr(-4)))return;}catch(EntryPointNotFoundException){}catch(DllNotFoundException){}SetProcessDPIAware();}
  static float GetScale(IntPtr h){try{if(h!=IntPtr.Zero){uint dpi=GetDpiForWindow(h); // use monitor DPI even for DPI-unaware game windows
  IntPtr monitor=MonitorFromWindow(h,2);uint x,y;if(GetDpiForMonitor(monitor,0,out x,out y)==0 && x>0)return x/96f;if(dpi>0)return dpi/96f;}}catch(EntryPointNotFoundException){}catch(DllNotFoundException){}using(Graphics g=Graphics.FromHwnd(IntPtr.Zero))return g.DpiX/96f;}
- void ResizeOverlay(int width,float scale){uiScale=Math.Max(1f,Math.Min(4f,scale));int height=(int)Math.Ceiling(108*uiScale);if(Width!=width||Height!=height||Region==null){ClientSize=new Size(width,height);using(var shape=Rounded(new Rectangle(0,0,Width,Height),(int)Math.Round(16*uiScale))){var old=Region;Region=new Region(shape);if(old!=null)old.Dispose();}}}
+ static int OverlayHeight(float scale){return (int)Math.Ceiling(108*Math.Max(1f,Math.Min(4f,scale)));}
+ void ResizeOverlay(int width,float scale){uiScale=Math.Max(1f,Math.Min(4f,scale));int height=OverlayHeight(uiScale);if(Width!=width||Height!=height||Region==null){ClientSize=new Size(width,height);using(var shape=Rounded(new Rectangle(0,0,Width,Height),(int)Math.Round(16*uiScale))){var old=Region;Region=new Region(shape);if(old!=null)old.Dispose();}}}
  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
@@ -654,6 +680,9 @@ public partial class CEX : Form {
  if(lastGaugeDebug!=key){lastGaugeDebug=key;try{if(dropFolder!=null&&Environment.GetEnvironmentVariable("CEX_DIAGNOSTICS")=="1")b.Save(Path.Combine(dropFolder,"gauge-"+width+"x"+height+(best>=0?"-ok":"-fail")+".png"),System.Drawing.Imaging.ImageFormat.Png);}catch(Exception e){Log("Gauge debug: "+e.Message);}}
  return best>=0;
  }}
+ static bool NeedsClockInset(int clientTop,int outerTop,int areaTop,int overlayHeight){
+  return Math.Max(areaTop,outerTop-overlayHeight)+overlayHeight>clientTop;
+ }
  void Tick(){try{PollInn();SyncDropPause();ReadDrop();PollUpdate();long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
  UpdateHunt();
  if(!overlayEnabled)Hide();
@@ -664,8 +693,15 @@ public partial class CEX : Form {
  RECT outer; if(!GetWindowRect(h,out outer)){Hide();CaptureUnavailable();return;}
  var screen=Screen.FromHandle(h);var work=screen.WorkingArea;var display=screen.Bounds;
  bool full=pt.X<=display.Left+2&&pt.Y<=display.Top+2&&pt.X+r.R>=display.Right-2&&pt.Y+r.B>=display.Bottom-2;
- bool inside=full;var area=full?display:work;int inset=inside?(int)Math.Ceiling(180*r.R/1024.0):0;
- double dpi=GetScale(h);int newWidth=Math.Min(area.Width,Math.Max(400,r.R-2*inset));ResizeOverlay(newWidth,Math.Min((float)dpi,newWidth/650f));
+ var area=full?display:work;
+ float dpi=GetScale(h);
+ int outerWidth=Math.Min(area.Width,Math.Max(400,r.R));
+ int outerHeight=OverlayHeight(Math.Min(dpi,outerWidth/650f));
+ // At the top of the desktop, clamping an external overlay can cover the clock.
+ bool inside=full||(positionMode!=2&&NeedsClockInset(pt.Y,outer.T,area.Top,outerHeight));
+ int inset=inside?(int)Math.Ceiling(180*r.R/1024.0):0;
+ int newWidth=Math.Min(area.Width,Math.Max(400,r.R-2*inset));
+ ResizeOverlay(newWidth,Math.Min(dpi,newWidth/650f));
  Point target=new Point(Math.Max(area.Left,Math.Min(pt.X+(r.R-Width)/2,area.Right-Width)),inside?Math.Max(area.Top,pt.Y):Math.Max(area.Top,outer.T-Height));
  if(positionMode==2){if(!freeSaved){freePosition=target;freeSaved=true;}target=freePosition;}
  if(!moving&&Location!=target)Location=target;
@@ -693,7 +729,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.1");
+ internal static readonly Version CurrentVersion = new Version("0.7.2");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;

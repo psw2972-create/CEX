@@ -34,6 +34,24 @@ public partial class CEX {
             CheckBattle(MatchesClock(clock) && MatchesResult(result), "fixed HUD pixels");
         }
 
+        CheckBattle(NeedsClockInset(35,5,0,108),"clamped window covers clock");
+        CheckBattle(!NeedsClockInset(108,78,0,108),"touching edge is safe");
+        CheckBattle(!NeedsClockInset(-500,-530,-768,162),"external on upper monitor");
+        foreach(int level in new[]{78,96,128}) {
+            using(var b=new Bitmap(180,70)) {
+                Color rail=Color.FromArgb(level,level,level);
+                for(int x=25;x<57;x++)
+                    foreach(int y in new[]{9,12,62,65}) b.SetPixel(x,y,rail);
+                for(int y=22;y<54;y++)
+                    foreach(int x in new[]{13,16,66,69}) b.SetPixel(x,y,rail);
+                CheckBattle(!MatchesClock(b),"empty frame");
+                for(int y=30;y<45;y++) b.SetPixel(38,y,Color.White);
+                CheckBattle(MatchesClock(b),"translucent clock "+level);
+                for(int y=22;y<54;y++)
+                    foreach(int x in new[]{13,16,66,69}) b.SetPixel(x,y,Color.Black);
+                CheckBattle(!MatchesClock(b),"text and horizontal lines alone");
+            }
+        }
         // Initialize only the timing state, bypassing the UI and worker startup.
         var o=(CEX)FormatterServices.GetUninitializedObject(typeof(CEX));
         GC.SuppressFinalize(o);
