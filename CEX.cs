@@ -78,11 +78,14 @@ public partial class CEX : Form {
  bool MeasurementPaused(){return paused||(huntStarted&&!huntTime.IsRunning);}
  string lastPausePath="",lastPauseValue="";
  void SyncDropPause(){try{if(string.IsNullOrEmpty(dropFolder))return;string p=Path.Combine(dropFolder,"pause.txt"),v=(!huntTime.IsRunning||paused)?"1":"0";if(p==lastPausePath&&v==lastPauseValue&&File.Exists(p))return;string tmp=p+".tmp";File.WriteAllText(tmp,v);if(File.Exists(p))File.Replace(tmp,p,null);else File.Move(tmp,p);lastPausePath=p;lastPauseValue=v;}catch(Exception e){Log("Pause sync: "+e.Message);}}
- void SetManualPause(bool value){paused=value;if(!value){pauseWaitForEnd=false;resumeClockFrames=0;}SyncDropPause();}
+ void SetManualPause(bool value){paused=value;if(!value){pauseWaitForEnd=false;ResetResumeEvidence();}SyncDropPause();}
  string CaptureMode(){try{return File.ReadAllText(Path.Combine(dropFolder,"capture_mode.txt")).Trim();}catch{return "--";}}
  bool pauseWaitForEnd=false, lastObservedClock=false, lastObservedResult=false;
- int resumeClockFrames=0;
- void TogglePause(){if(assigning)return;if(paused||!huntTime.IsRunning){SetManualPause(false);InterruptCount();BeginHunt();idleSince=uptime.ElapsedMilliseconds;}else{pauseWaitForEnd=(battleStart>=0||pendingBattle||lastObservedClock||lastObservedResult);resumeClockFrames=0;SetManualPause(true);InterruptCount();}Invalidate();if(opacitySettings!=null)opacitySettings.Invalidate();}
+ long firstResumeClock=-1, quietSince=-1, lastQuietFrame=-1;
+ bool clockObscured;
+ void ResetResumeEvidence(){firstResumeClock=quietSince=lastQuietFrame=-1;}
+ void TogglePause(){if(assigning)return;ToggleMeasurement();Invalidate();if(opacitySettings!=null)opacitySettings.Invalidate();}
+ void ToggleMeasurement(){if(paused||!huntTime.IsRunning){SetManualPause(false);InterruptCount();BeginHunt();idleSince=uptime.ElapsedMilliseconds;}else{pauseWaitForEnd=!lastObservedResult&&(battleStart>=0||pendingBattle||lastObservedClock);SetManualPause(true);InterruptCount();}}
  bool TryPrice(string name,out long v){return prices.TryGetValue(name,out v);}
  void SavePrices(){string path=DataFile("custom_prices.json"),tmp=path+".tmp";File.WriteAllText(tmp,Json().Serialize(prices));if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);}
  void Reprice(){var list=new System.Collections.Generic.List<DropItem>();long total=0;foreach(var r in CombinedDrop()){long v;bool custom=TryPrice(r.name,out v);if(!custom&&r.subtotal==0&&r.name!="현자의원석 (미확정)")continue;long sub=custom?v*r.quantity:r.subtotal;list.Add(new DropItem{name=r.name,quantity=r.quantity,subtotal=sub});total+=sub;}dropState=new DropState{items=list.ToArray(),total=total};dropTotal=total;}
@@ -152,6 +155,7 @@ public partial class CEX : Form {
   return sx>=1 && sy>=1 && (sx>1 || sy>1);
  }
  void ReadBattleHud(IntPtr h,PT pt,double sx,double sy,out bool clock,out bool result){
+  clockObscured=false;
   if(CheckFixedHud(sx,sy)){
    clock=BattleClockVisible(h,pt,1,1);
    if(clock){result=ResultVisible(h,pt,1,1);return;}
@@ -162,8 +166,8 @@ public partial class CEX : Form {
  }
  bool BattleClockVisible(IntPtr h,PT pt,double sx,double sy){
  Rectangle a=new Rectangle(pt.X,pt.Y,Math.Max(1,(int)Math.Round(180*sx)),Math.Max(1,(int)Math.Round(70*sy)));
- if(Visible&&Bounds.IntersectsWith(a))return false;
- foreach(int x in new int[]{20,90,165}){PT q=new PT(){X=pt.X+(int)(x*sx),Y=pt.Y+(int)(40*sy)};if(GetAncestor(WindowFromPoint(q),2)!=h)return false;}
+ if(Visible&&Bounds.IntersectsWith(a)){clockObscured=true;return false;}
+ foreach(int x in new int[]{20,90,165}){PT q=new PT(){X=pt.X+(int)(x*sx),Y=pt.Y+(int)(40*sy)};if(GetAncestor(WindowFromPoint(q),2)!=h){clockObscured=true;return false;}}
  using(var raw=new Bitmap(a.Width,a.Height))using(var b=new Bitmap(180,70)){
  using(var g=Graphics.FromImage(raw))g.CopyFromScreen(a.Location,Point.Empty,a.Size);
  using(var g=Graphics.FromImage(b)){g.InterpolationMode=sx>1.05?InterpolationMode.Bilinear:InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;g.DrawImage(raw,new Rectangle(0,0,180,70));}
@@ -195,40 +199,65 @@ public partial class CEX : Form {
  return hits>=ResultSamples.GetLength(0)*0.82;
  }
  void ObserveCombatFrame(bool clock,bool result){
+  // A stopped timer must not record a result without a confirmed restart.
+  if(!huntTime.IsRunning && (paused||huntStarted)){
+   if(!ResumeOnClock(clock,result,uptime.ElapsedMilliseconds))return;
+  }
   ObserveBattleClock(clock,false,result);
   if(clock&&!result){
    if(huntClockFrames<3)huntClockFrames++;
-   if(huntClockFrames>=3&&!paused&&!pendingBattle&&!countedByResult){
+   if(huntClockFrames>=3&&!pendingBattle&&!countedByResult){
     pendingBattle=true;BeginHunt();
    }
   }else huntClockFrames=0;
   if(pendingBattle||result||huntClockFrames>=3)ObserveGauge(false);
   else missingTime.Reset();
  }
+ bool ResumeOnClock(bool clock,bool result,long now){
+  if(result){pauseWaitForEnd=false;ResetResumeEvidence();return false;}
+  if(!clock){
+   if(clockObscured){ResetResumeEvidence();return false;}
+   // Require a sustained visible gap before accepting a new fight if the
+   // previous result and field were missed. A capture stall is not a gap.
+   if(pauseWaitForEnd){
+    if(quietSince<0||now-lastQuietFrame>500)quietSince=now;
+    lastQuietFrame=now;
+    if(now-quietSince>=1500)pauseWaitForEnd=false;
+   }
+   return false;
+  }
+  quietSince=lastQuietFrame=-1;
+  if(pauseWaitForEnd)return false;
+  // Two hits in a short window tolerate intermittent misses at 100 ms polling.
+  if(firstResumeClock<0||now-firstResumeClock>600){firstResumeClock=now;return false;}
+  SetManualPause(false);
+  countedByResult=resultLatched=battleInterrupted=false;
+  battleStart=gaugeLostAt=-1;
+  pendingBattle=true;
+  BeginHunt();
+  Log("Hunt resumed by confirmed battle clock");
+  if(opacitySettings!=null)opacitySettings.Invalidate();
+  return true;
+ }
  void ObserveBattleClock(bool clock,bool field,bool result){
  lastObservedClock=clock;lastObservedResult=result;
- if(paused){
-  if(field||result){pauseWaitForEnd=false;resumeClockFrames=0;return;}
-  if(pauseWaitForEnd||!clock){resumeClockFrames=0;return;}
-  if(++resumeClockFrames<2)return;
-  SetManualPause(false);BeginHunt();Log("Hunt resumed by battle clock");
-  if(opacitySettings!=null)opacitySettings.Invalidate();
- }
+ if(field){pauseWaitForEnd=false;ResetResumeEvidence();}
+ if(paused)return;
  long now=uptime.ElapsedMilliseconds;
  if(field){huntClockFrames=0;gaugeLostAt=-1;battleStart=-1;battleInterrupted=false;resultLatched=false;return;}
  if(!result&&fieldSeen&&gaugeLostAt<0)gaugeLostAt=now;
  if(result){huntClockFrames=0;lastResultSeen=now;if(!resultLatched){resultLatched=true;if(battleStart>=0&&!battleInterrupted){double elapsed=(now-battleStart)/1000.0;totalBattleSeconds+=elapsed;measuredBattles++;Log("Battle measured: "+elapsed.ToString("F2")+"s; samples="+measuredBattles+"; count="+battles);}if(battleStart>=0&&!countedByResult&&!logicalBaseClient){battles++;countedByResult=true;pendingBattle=false;missingTime.Reset();idleSince=now;Log("Battle counted by result");}battleStart=-1;gaugeLostAt=-1;}return;}
  if(clock&&resultLatched&&lastResultSeen>=0&&now-lastResultSeen>1500){resultLatched=false;countedByResult=false;} if(clock&&!resultLatched){if(battleStart<0){battleStart=(gaugeLostAt>=0&&now-gaugeLostAt<=15000)?gaugeLostAt:now;Log("Battle start: backfill="+(now-battleStart)+"ms");battleInterrupted=false;countedByResult=false;}}
  }
- void PauseHunt(){huntTime.Stop();idleSince=-1;SyncDropPause();}
+ void PauseHunt(){ResetResumeEvidence();huntTime.Stop();idleSince=-1;SyncDropPause();}
  void BeginHunt(){huntStarted=true;huntTime.Start();idleSince=-1;SyncDropPause();}
  void UpdateHunt(){if(huntTime.IsRunning && idleSince>=0 && uptime.ElapsedMilliseconds-idleSince>=60000){PauseHunt();if(opacitySettings!=null)opacitySettings.Invalidate();}}
  string HuntText(){TimeSpan t=HuntElapsed;return string.Format("{0:00}:{1:00}:{2:00}",(long)t.TotalHours,t.Minutes,t.Seconds);}
 
- void InterruptCount(){huntClockFrames=0;gaugeLostAt=-1;countedByResult=false;lastResultSeen=-1;resultLatched=false;battleStart=-1;missingTime.Reset();pendingBattle=false;fieldSeen=false;PauseHunt();}
+ void InterruptCount(){lastObservedClock=lastObservedResult=false;huntClockFrames=0;gaugeLostAt=-1;countedByResult=false;lastResultSeen=-1;resultLatched=false;battleStart=-1;missingTime.Reset();pendingBattle=false;fieldSeen=false;PauseHunt();}
  // Unknown screen is not a battle. Keep the clock running for the normal grace period.
- void CaptureUnavailable(){huntClockFrames=0;gaugeLostAt=-1;resumeClockFrames=0;if(battleStart>=0)battleInterrupted=true;missingTime.Reset();fieldSeen=false;if(huntTime.IsRunning && idleSince<0)idleSince=uptime.ElapsedMilliseconds;RefreshOverlay();}
- void ObserveGauge(bool found){if(paused){if(pauseWaitForEnd)return;if(found){fieldSeen=true;missingTime.Reset();return;}if(!fieldSeen)return;if(!missingTime.IsRunning)missingTime.Start();if(missingTime.ElapsedMilliseconds<1000)return;SetManualPause(false);pendingBattle=true;BeginHunt();if(opacitySettings!=null)opacitySettings.Invalidate();return;}
+ void CaptureUnavailable(){huntClockFrames=0;gaugeLostAt=-1;ResetResumeEvidence();if(battleStart>=0)battleInterrupted=true;missingTime.Reset();fieldSeen=false;if(huntTime.IsRunning && idleSince<0)idleSince=uptime.ElapsedMilliseconds;RefreshOverlay();}
+ void ObserveGauge(bool found){if(paused){fieldSeen=found;missingTime.Reset();return;}
  if(!found){if(pendingBattle){BeginHunt();return;}if(fieldSeen){if(!missingTime.IsRunning)missingTime.Start();if(missingTime.ElapsedMilliseconds>=1000){pendingBattle=true;BeginHunt();}}return;}
  if(pendingBattle || (fieldSeen && missingTime.IsRunning && missingTime.ElapsedMilliseconds>=1000)){if(!countedByResult)battles++;if(!pendingBattle)BeginHunt();pendingBattle=false;if(huntTime.IsRunning)idleSince=uptime.ElapsedMilliseconds;}
  missingTime.Reset();fieldSeen=true;countedByResult=false;
@@ -628,7 +657,7 @@ public partial class CEX : Form {
  void Tick(){try{PollInn();SyncDropPause();ReadDrop();PollUpdate();long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
  UpdateHunt();
  if(!overlayEnabled)Hide();
- IntPtr h=FindGame(); if(h!=trackedGame){innReader.Reset();InterruptCount();trackedGame=h;PublishTarget(h);hasValue=false;ratio=0;} RECT r; PT pt=new PT();
+ IntPtr h=FindGame(); if(h!=trackedGame){pauseWaitForEnd=false;innReader.Reset();InterruptCount();trackedGame=h;PublishTarget(h);hasValue=false;ratio=0;} RECT r; PT pt=new PT();
  if(h==IntPtr.Zero||IsIconic(h)||!IsWindowVisible(h)||!GetClientRect(h,out r)||!ClientToScreen(h,ref pt)||r.R<=0||r.B<=0){Status("Game unavailable or minimized");Hide();if(h==IntPtr.Zero)InterruptCount();else CaptureUnavailable();Hold();return;}
  ScanInn(h,pt,r);
  Status("Client size: "+r.R+"x"+r.B);

@@ -65,6 +65,66 @@ public partial class CEX {
                 CheckBattle(o.battles==count+2, "switch client");
             }
         }
+        string folder=System.IO.Path.Combine(System.IO.Path.GetTempPath(),Guid.NewGuid().ToString());
+        System.IO.Directory.CreateDirectory(folder);
+        try {
+            o.dropFolder=folder;
+            string signal=System.IO.Path.Combine(folder,"pause.txt");
+            o.InterruptCount();
+            o.ReturnToField();
+            o.BeginHunt();
+            int before=o.battles;
+            o.ToggleMeasurement();
+            CheckBattle(o.paused && !o.huntTime.IsRunning && System.IO.File.ReadAllText(signal)=="1","pause both");
+            o.ObserveCombatFrame(true,false);
+            o.ObserveCombatFrame(false,false);
+            CheckBattle(!o.huntTime.IsRunning,"one hit insufficient");
+            o.ObserveCombatFrame(true,false);
+            CheckBattle(!o.paused && o.pendingBattle && o.huntTime.IsRunning && System.IO.File.ReadAllText(signal)=="0","manual restart with missed frame");
+            o.ToggleMeasurement();
+            for(int i=0;i<10;i++)o.ObserveCombatFrame(true,false);
+            CheckBattle(o.pauseWaitForEnd && !o.huntTime.IsRunning,"same battle blocked");
+            o.clockObscured=true;
+            for(int i=0;i<=20;i++)o.ResumeOnClock(false,false,i*100);
+            o.clockObscured=false;
+            o.ResumeOnClock(false,false,3000);
+            o.ResumeOnClock(false,false,5000);
+            CheckBattle(o.pauseWaitForEnd,"occlusion and stall cannot rearm");
+            for(int i=1;i<=15;i++)o.ResumeOnClock(false,false,5000+i*100);
+            CheckBattle(!o.pauseWaitForEnd && !o.huntTime.IsRunning,"gap alone never starts");
+            o.ObserveCombatFrame(true,false);
+            o.ObserveCombatFrame(true,false);
+            CheckBattle(o.huntTime.IsRunning && o.pendingBattle,"restart after missing result and field");
+            o.ObserveCombatFrame(false,true);
+            o.ReturnToField();
+            CheckBattle(o.battles==before+1,"one new battle only");
+            o.PauseHunt();
+            CheckBattle(!o.paused && System.IO.File.ReadAllText(signal)=="1","idle stops drops");
+            o.ResumeOnClock(true,false,100);
+            o.ResumeOnClock(true,false,1000);
+            CheckBattle(!o.huntTime.IsRunning,"expired clock hit");
+            o.ReturnToField();
+            o.ObserveCombatFrame(true,false);
+            o.ObserveCombatFrame(false,true);
+            CheckBattle(o.battles==before+1 && !o.huntTime.IsRunning,"no count while stopped");
+            o.ObserveCombatFrame(true,false);
+            o.ObserveCombatFrame(false,false);
+            o.ObserveCombatFrame(true,false);
+            CheckBattle(o.huntTime.IsRunning && System.IO.File.ReadAllText(signal)=="0","automatic restart with missed frame");
+            o.ToggleMeasurement();
+            o.ObserveCombatFrame(false,true);
+            o.ObserveCombatFrame(true,false);
+            o.ObserveCombatFrame(true,false);
+            CheckBattle(o.huntTime.IsRunning,"result rearms");
+            o.ToggleMeasurement();
+            o.ReturnToField();
+            o.ObserveCombatFrame(true,false);
+            o.ObserveCombatFrame(true,false);
+            CheckBattle(o.huntTime.IsRunning,"field rearms");
+            o.ObserveCombatFrame(false,true);
+            o.ToggleMeasurement();
+            CheckBattle(!o.pauseWaitForEnd,"pause on result");
+        } finally {System.IO.Directory.Delete(folder,true);}
         Console.WriteLine("Battle checks passed: "+checks);
     }
 }
