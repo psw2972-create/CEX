@@ -1,16 +1,36 @@
 name: CEX build and release
 on:
   push:
-    branches: [main]
-    paths: ['CEX.cs', 'CEX.ico', 'CEX.manifest', 'engine.py', 'hanja_v3.onnx', '.github/workflows/build-release.yml']
+    branches: ['**']
+    paths-ignore: ['update-exe.json']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: cex-release
+  group: cex-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check all sources and run C# and Python regression suites
+        shell: pwsh
+        run: |
+          python -m pip install numpy==1.26.4 opencv-python==4.10.0.84 pillow==11.0.0 pyyaml==6.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'Check dependencies failed' }
+          python tests/check_patch.py
+          if ($LASTEXITCODE -ne 0) { throw 'Patch checks failed' }
   build:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

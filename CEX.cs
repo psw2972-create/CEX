@@ -60,13 +60,13 @@ public class CEX : Form {
  void LoadMulti(){try{var v=Json().Deserialize<MultiPrefs>(File.ReadAllText(DataFile("multi.json")));cycleEnabled=v.Cycle;restoreEnabled=v.Restore;cycleKey=(Keys)v.Key;}catch{}try{positions=Json().Deserialize<System.Collections.Generic.Dictionary<string,SavedRect>>(File.ReadAllText(DataFile("client_positions.json")));}catch(Exception e){Log("Position load: "+e.Message);}if(cycleKey==hotkey)cycleEnabled=false;}
  void SaveMulti(){try{File.WriteAllText(DataFile("multi.json"),Json().Serialize(new MultiPrefs{Cycle=cycleEnabled,Restore=restoreEnabled,Key=(int)cycleKey}));}catch(Exception e){Log(e.Message);}}
  bool Down(int k){return (GetAsyncKeyState(k)&0x8000)!=0;}
- bool KeyDown(Keys k){return Down((int)(k&Keys.KeyCode))&&Down(17)==((k&Keys.Control)!=0)&&Down(18)==((k&Keys.Alt)!=0)&&Down(16)==((k&Keys.Shift)!=0);}
+ bool ShortcutPressed(Keys k){return Down((int)(k&Keys.KeyCode))&&Down(17)==((k&Keys.Control)!=0)&&Down(18)==((k&Keys.Alt)!=0)&&Down(16)==((k&Keys.Shift)!=0);}
  [DllImport("user32.dll",SetLastError=true)] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
  [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
  bool cycleRegistered,pauseRegistered; Keys registeredKey,registeredPauseKey; bool registeredEnabled;
  void SyncPauseKey(){if(assigning||registeredPauseKey==hotkey)return;if(pauseRegistered)UnregisterHotKey(Handle,902);pauseRegistered=false;registeredPauseKey=hotkey;uint mods=0x4000;if((hotkey&Keys.Alt)!=0)mods|=1;if((hotkey&Keys.Control)!=0)mods|=2;if((hotkey&Keys.Shift)!=0)mods|=4;pauseRegistered=RegisterHotKey(Handle,902,mods,(uint)(hotkey&Keys.KeyCode));int error=pauseRegistered?0:Marshal.GetLastWin32Error();Log("Pause hotkey registered: "+pauseRegistered+" key="+hotkey+" error="+error);}
  void SyncCycleKey(){if(assigning)return;if(registeredKey==cycleKey&&registeredEnabled==cycleEnabled)return;if(cycleRegistered)UnregisterHotKey(Handle,901);cycleRegistered=false;registeredKey=cycleKey;registeredEnabled=cycleEnabled;if(cycleEnabled&&cycleKey!=hotkey){uint mods=0x4000;if((cycleKey&Keys.Alt)!=0)mods|=1;if((cycleKey&Keys.Control)!=0)mods|=2;if((cycleKey&Keys.Shift)!=0)mods|=4;cycleRegistered=RegisterHotKey(Handle,901,mods,(uint)(cycleKey&Keys.KeyCode));Log("Cycle hotkey registered: "+cycleRegistered);}}
- void PollKeys(){SyncPauseKey();SyncCycleKey();bool p=KeyDown(hotkey),c=KeyDown(cycleKey);if(!assigning){if(p&&!pauseDown)TogglePause();if(!cycleRegistered&&c&&!cycleDown&&cycleEnabled&&cycleKey!=hotkey)CycleClient();}pauseDown=p;cycleDown=c;}
+ void PollKeys(){SyncPauseKey();SyncCycleKey();bool p=ShortcutPressed(hotkey),c=ShortcutPressed(cycleKey);if(!assigning){if(p&&!pauseDown)TogglePause();if(!cycleRegistered&&c&&!cycleDown&&cycleEnabled&&cycleKey!=hotkey)CycleClient();}pauseDown=p;cycleDown=c;}
  void AssignKey(){AssignKey(false);}
  void AssignKey(bool cycle){if(assigning)return;assigning=true;if(pauseRegistered){UnregisterHotKey(Handle,902);pauseRegistered=false;}if(cycleRegistered){UnregisterHotKey(Handle,901);cycleRegistered=false;}try{using(var d=new KeyDialog(this,cycle)){if(d.ShowDialog()==DialogResult.OK){if(d.chosen==(cycle?hotkey:cycleKey)){MessageBox.Show("다른 기능과 중복된 단축키입니다.");return;}if(cycle){cycleKey=d.chosen;SaveMulti();}else{hotkey=d.chosen;File.WriteAllText(DataFile("hotkey.txt"),((int)hotkey).ToString());}}}}catch(Exception e){Log(e.Message);}finally{pauseDown=cycleDown=true;assigning=false;registeredKey=registeredPauseKey=Keys.None;if(opacitySettings!=null)opacitySettings.Invalidate();}}
  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
@@ -97,7 +97,7 @@ public class CEX : Form {
  public class UpdateState{public long ticks{get;set;}public int battles{get;set;}public int measured{get;set;}public double seconds{get;set;}public bool started{get;set;}public bool paused{get;set;}public bool running{get;set;}public DropItem[] items{get;set;}}
  string UpdateStatePath(){return DataFile("update-session.json");}
  void RestoreUpdate(){var a=Environment.GetCommandLineArgs();if(a.Length<2||(a[1]!="--updated"&&a[1]!="--skip-update")){try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}return;}try{if(File.Exists(UpdateStatePath())){var v=Json().Deserialize<UpdateState>(File.ReadAllText(UpdateStatePath()));restoredTicks=v.ticks;battles=v.battles;measuredBattles=v.measured;totalBattleSeconds=v.seconds;huntStarted=v.started;priorDrop=new DropState{items=v.items};SetManualPause(v.paused);if(v.running&&!v.paused){BeginHunt();idleSince=uptime.ElapsedMilliseconds;}Reprice();hourlyMinute=(long)(HuntElapsed.TotalSeconds/30);if(hourlyMinute>0)hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);File.Delete(UpdateStatePath());}if(a[1]=="--updated")tray.ShowBalloonTip(5000,"CUCKOO 업데이트 완료",Text+" / 변경사항: GitHub Releases",ToolTipIcon.Info);}catch(Exception e){Log(e.ToString());}}
- volatile bool checkingUpdate; volatile CexUpdate.Download pendingUpdate; long nextUpdateCheck; 
+ volatile bool checkingUpdate; volatile CexUpdate.Download pendingUpdate; long nextUpdateCheck;
  void StartUpdateCheck(){if(checkingUpdate||pendingUpdate!=null)return;checkingUpdate=true;nextUpdateCheck=uptime.ElapsedMilliseconds+300000;System.Threading.ThreadPool.QueueUserWorkItem(delegate{try{pendingUpdate=CexUpdate.Fetch();}finally{checkingUpdate=false;}});}
  void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{nextDropRead=0;ReadDrop();var v=new UpdateState{ticks=HuntElapsed.Ticks,battles=battles,measured=measuredBattles,seconds=totalBattleSeconds,started=huntStarted,paused=paused,running=huntTime.IsRunning,items=CombinedDrop()};File.WriteAllText(UpdateStatePath(),Json().Serialize(v));CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
  void StartDrop(){try{
@@ -204,10 +204,10 @@ public class CEX : Form {
  }
  static void Log(string message){try{string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CUCKOO","Logs");Directory.CreateDirectory(folder);File.AppendAllText(Path.Combine(folder,"runtime.log"),DateTime.Now.ToString("s")+" "+message+Environment.NewLine);}catch{}}
  [STAThread] public static void Main(string[] args){if(CexUpdate.Apply(args))return;try{using(var mutex=new System.Threading.Mutex(false,"Local\\CEX_Overlay")){if(!mutex.WaitOne(0))return; try{MigrateSettings();CexUpdate.Cleanup(args);PreparePackage();EnableDpiAwareness();Application.EnableVisualStyles();Application.Run(new CEX());}finally{mutex.ReleaseMutex();}}}catch(Exception ex){Log(ex.ToString());MessageBox.Show(ex.Message,"CUCKOO startup error");}}
- public CEX(){Text="CUCKOO v0.6.39";TopMost=true;ShowInTaskbar=false;Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ClientSize=new Size(1024,98);BackColor=Color.FromArgb(32,32,32);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
+ public CEX(){Text="CUCKOO v"+CexUpdate.CurrentVersion;TopMost=true;ShowInTaskbar=false;Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ClientSize=new Size(1024,98);BackColor=Color.FromArgb(32,32,32);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
  ResizeOverlay(Width, GetScale(IntPtr.Zero));
  LoadOpacity();LoadPrefs();
- tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v0.6.39";tray.Visible=true;
+ tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v"+CexUpdate.CurrentVersion;tray.Visible=true;
  tray.MouseUp+=(a,b)=>{if(b.Button==MouseButtons.Right)OpenTray();};
  tray.MouseDoubleClick+=(a,b)=>{if(b.Button==MouseButtons.Left)OpenOpacitySettings();};
  LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{ShowBaekchilReminder();Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
@@ -309,7 +309,7 @@ public class CEX : Form {
  protected void Setup(Graphics g){g.Clear(Color.FromArgb(25,27,31));g.ScaleTransform(scale,scale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;}
  protected void Fill(Graphics g,Rectangle r,Color c,int d=12){using(var p=Rounded(r,d))using(var b=new SolidBrush(c))g.FillPath(b,p);}
  protected void Txt(Graphics g,string t,float size,Color c,float x,float y,bool bold=false){using(var f=new Font("Malgun Gothic",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var b=new SolidBrush(c))g.DrawString(t,f,b,x,y);}
- protected void Right(Graphics g,string t,float size,Color c,int x,int y,bool bold=false){using(var f=new Font("Malgun Gothic",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var b=new SolidBrush(c))DrawRight(g,t,f,b,x,y);}
+ protected void RightText(Graphics g,string t,float size,Color c,int x,int y,bool bold=false){using(var f=new Font("Malgun Gothic",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var b=new SolidBrush(c))DrawRight(g,t,f,b,x,y);}
  protected void Center(Graphics g,string t,Rectangle r,Color c,float size=15){using(var f=new Font("Malgun Gothic",size,FontStyle.Bold,GraphicsUnit.Pixel))using(var b=new SolidBrush(c))using(var fmt=new StringFormat(){Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})g.DrawString(t,f,b,r,fmt);}
  protected void Line(Graphics g,int y,int x=24,int right=496){using(var p=new Pen(PanelColor))g.DrawLine(p,x,y,right,y);}
  protected Point Logical(Point p){return new Point((int)(p.X/scale),(int)(p.Y/scale));}
@@ -326,12 +326,12 @@ public class CEX : Form {
  public TrayPopup(CEX o):base(o,260,259){var w=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(Math.Max(w.Left,Math.Min(Cursor.Position.X-Width,w.Right-Width)),Math.Max(w.Top,Math.Min(Cursor.Position.Y-Height,w.Bottom-Height)));}
  Rectangle Item(int i){return new Rectangle(8,i==2?195:76+i*53,244,48);}
  int Hit(Point p){p=Logical(p);for(int i=0;i<3;i++)if(Item(i).Contains(p))return i;return -1;}
- protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Txt(g,"CUCKOO",16,Ink,20,23,true);Right(g,"v0.6.39",12,Muted,240,25);Line(g,66,8,252);Line(g,186,8,252);
+ protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Txt(g,"CUCKOO",16,Ink,20,23,true);RightText(g,"v"+CexUpdate.CurrentVersion,12,Muted,240,25);Line(g,66,8,252);Line(g,186,8,252);
  string[] labels={owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시","설정 · 드랍기록","CUCKOO 완전 종료"};
  for(int i=0;i<3;i++){var r=Item(i);Color itemInk=i==2?Color.FromArgb(239,119,119):Ink;if(hover==i)Fill(g,r,i==2?Color.FromArgb(65,40,44):PanelColor);int y=r.Y+24;using(var p=new Pen(itemInk,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;
  if(i==0){g.DrawEllipse(p,20,y-6,16,12);g.DrawEllipse(p,25,y-3,6,6);if(owner.overlayEnabled)g.DrawLine(p,19,y-9,37,y+9);}
  else if(i==1){g.DrawEllipse(p,20,y-8,16,16);g.DrawEllipse(p,25,y-3,6,6);for(int k=0;k<8;k++){double t=k*Math.PI/4;g.DrawLine(p,28+(float)Math.Cos(t)*8,y+(float)Math.Sin(t)*8,28+(float)Math.Cos(t)*10,y+(float)Math.Sin(t)*10);}}
- 
+
  else{g.DrawArc(p,20,y-8,16,16,-55,290);g.DrawLine(p,28,y-10,28,y-1);}}Txt(g,labels[i],16,itemInk,48,y-11);}
  }
  protected override void OnMouseMove(MouseEventArgs e){hover=Hit(e.Location);Cursor=hover>=0?Cursors.Hand:Cursors.Default;Invalidate();}
@@ -343,7 +343,7 @@ public class CEX : Form {
  class SettingsWindow:Painted{
  protected new Color Muted{get{return Color.FromArgb(202,207,215);}}
  protected new void Txt(Graphics g,string t,float size,Color c,float x,float y,bool bold=false){base.Txt(g,t,size<=14?size+1:size,c,x,y,true);}
- protected new void Right(Graphics g,string t,float size,Color c,int x,int y,bool bold=false){base.Right(g,t,size<=14?size+1:size,c,x,y,true);}
+ protected new void RightText(Graphics g,string t,float size,Color c,int x,int y,bool bold=false){base.RightText(g,t,size<=14?size+1:size,c,x,y,true);}
 
  int tab=0,sort=0,scroll=0;TextBox search;System.Collections.Generic.List<string> shownPrices=new System.Collections.Generic.List<string>();System.Collections.Generic.Dictionary<Rectangle,DropItem> editHits=new System.Collections.Generic.Dictionary<Rectangle,DropItem>();bool dragging=false,closePressed=false,resetPressed=false,eyePressed=false,windowDrag=false;Point windowOffset;Timer refresh=new Timer();ToolTip resetTip=new ToolTip();int tipShown=0;
  System.Collections.Generic.Dictionary<string,string> paths=new System.Collections.Generic.Dictionary<string,string>();
@@ -354,17 +354,17 @@ public class CEX : Form {
  Image Img(string name){string p;Image im;if(!paths.TryGetValue(Norm(name),out p)){foreach(string suffix in new[]{"(土)","(水)","(火)","(風)","(雷)"})if(paths.TryGetValue(Norm(name)+suffix,out p))break;if(p==null)return null;}if(images.TryGetValue(p,out im))return im;try{using(var src=Image.FromFile(Path.Combine(CEX.PackageRoot,"thumbs",p)))im=new Bitmap(src);images[p]=im;return im;}catch{return null;}}
  void Section(Graphics g,int y,int h,string title){Fill(g,new Rectangle(24,y,472,h),Color.FromArgb(30,33,37),12);Fill(g,new Rectangle(32,y+10,4,17),Accent,4);Txt(g,title,16,Ink,43,y+7,true);}
  void Choice(Graphics g,Rectangle r,string t,bool sel){Fill(g,r,sel?Selected:PanelColor);Center(g,t,r,sel?Accent:Ink);}
- protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Fill(g,new Rectangle(24,22,46,46),Selected);using(var p=new Pen(Accent,2)){for(int i=0;i<3;i++){int y=34+i*10;g.DrawLine(p,35,y,59,y);g.DrawEllipse(p,39+i%2*9,y-3,6,6);}}Txt(g,"CUCKOO 설정",22,Ink,82,21,true);Txt(g,"v0.6.39",13,Muted,83,50);using(var p=new Pen(owner.overlayEnabled?Accent:Muted,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawEllipse(p,386,32,22,14);g.DrawEllipse(p,394,36,6,6);if(!owner.overlayEnabled)g.DrawLine(p,385,29,409,49);}using(var p=new Pen(Color.FromArgb(224,119,119),1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,431,32,449,32);g.DrawLine(p,437,29,443,29);g.DrawRectangle(p,434,32,12,15);g.DrawLine(p,438,36,438,43);g.DrawLine(p,442,36,442,43);}using(var p=new Pen(Muted,2)){g.DrawLine(p,478,32,490,44);g.DrawLine(p,490,32,478,44);}
+ protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;Setup(g);Fill(g,new Rectangle(24,22,46,46),Selected);using(var p=new Pen(Accent,2)){for(int i=0;i<3;i++){int y=34+i*10;g.DrawLine(p,35,y,59,y);g.DrawEllipse(p,39+i%2*9,y-3,6,6);}}Txt(g,"CUCKOO 설정",22,Ink,82,21,true);Txt(g,"v"+CexUpdate.CurrentVersion,13,Muted,83,50);using(var p=new Pen(owner.overlayEnabled?Accent:Muted,1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawEllipse(p,386,32,22,14);g.DrawEllipse(p,394,36,6,6);if(!owner.overlayEnabled)g.DrawLine(p,385,29,409,49);}using(var p=new Pen(Color.FromArgb(224,119,119),1.8f)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,431,32,449,32);g.DrawLine(p,437,29,443,29);g.DrawRectangle(p,434,32,12,15);g.DrawLine(p,438,36,438,43);g.DrawLine(p,442,36,442,43);}using(var p=new Pen(Muted,2)){g.DrawLine(p,478,32,490,44);g.DrawLine(p,490,32,478,44);}
  using(var pen=new Pen(Muted,1.6f)){g.DrawRectangle(pen,298,32,23,15);for(int i=0;i<4;i++)g.DrawLine(pen,302+i*5,36,302+i*5,39);g.DrawLine(pen,303,43,316,43);}using(var b=new SolidBrush(owner.MeasurementPaused()?owner.Gold():Accent)){if(owner.MeasurementPaused()){g.FillRectangle(b,342,30,5,19);g.FillRectangle(b,351,30,5,19);}else g.FillPolygon(b,new[]{new Point(342,29),new Point(342,49),new Point(358,39)});}
  Choice(g,new Rectangle(24,88,150,42),"일반 설정",tab==0);Choice(g,new Rectangle(185,88,150,42),"드랍 기록",tab==1);Choice(g,new Rectangle(346,88,150,42),"가격 설정",tab==2);
- editHits.Clear();if(tab==2){shownPrices.Clear();foreach(var n in owner.catalog.Keys)if(Norm(n).IndexOf(Norm(search.Text),StringComparison.OrdinalIgnoreCase)>=0)shownPrices.Add(n);shownPrices.Sort();scroll=Math.Max(0,Math.Min(scroll,Math.Max(0,shownPrices.Count*64-512)));var st=g.Save();g.SetClip(new Rectangle(24,200,472,512));int y=200-scroll;foreach(var n in shownPrices){if(y+60>200&&y<712){long v;bool c=owner.prices.TryGetValue(n,out v);if(!c)v=owner.catalog[n];Fill(g,new Rectangle(24,y,472,60),PanelColor);Txt(g,n,15,Ink,36,y+5,true);Txt(g,"단가 "+v.ToString("N0")+"냥",13,c?Accent:Muted,36,y+30);Right(g,"✎",20,c?Accent:Muted,480,y+15);editHits[new Rectangle(24,Math.Max(200,y),472,Math.Min(712,y+60)-Math.Max(200,y))]=new DropItem{name=n,quantity=1,subtotal=v};}y+=64;}g.Restore(st);Txt(g,"검색 결과 "+shownPrices.Count+"종",12,Muted,24,734);return;}
+ editHits.Clear();if(tab==2){shownPrices.Clear();foreach(var n in owner.catalog.Keys)if(Norm(n).IndexOf(Norm(search.Text),StringComparison.OrdinalIgnoreCase)>=0)shownPrices.Add(n);shownPrices.Sort();scroll=Math.Max(0,Math.Min(scroll,Math.Max(0,shownPrices.Count*64-512)));var st=g.Save();g.SetClip(new Rectangle(24,200,472,512));int y=200-scroll;foreach(var n in shownPrices){if(y+60>200&&y<712){long v;bool c=owner.prices.TryGetValue(n,out v);if(!c)v=owner.catalog[n];Fill(g,new Rectangle(24,y,472,60),PanelColor);Txt(g,n,15,Ink,36,y+5,true);Txt(g,"단가 "+v.ToString("N0")+"냥",13,c?Accent:Muted,36,y+30);RightText(g,"✎",20,c?Accent:Muted,480,y+15);editHits[new Rectangle(24,Math.Max(200,y),472,Math.Min(712,y+60)-Math.Max(200,y))]=new DropItem{name=n,quantity=1,subtotal=v};}y+=64;}g.Restore(st);Txt(g,"검색 결과 "+shownPrices.Count+"종",12,Muted,24,734);return;}
  if(tab==0){
- Section(g,144,172,"불투명도");Txt(g,"오버레이 표시 강도",13,Muted,36,179);Right(g,owner.opacityPercent+"%",28,Accent,482,155,true);
+ Section(g,144,172,"불투명도");Txt(g,"오버레이 표시 강도",13,Muted,36,179);RightText(g,owner.opacityPercent+"%",28,Accent,482,155,true);
  Fill(g,new Rectangle(36,211,448,7),PanelColor,7);int x=36+(owner.opacityPercent-20)*448/80;if(x>36)Fill(g,new Rectangle(36,211,x-36,7),Accent,7);using(var b=new SolidBrush(Accent))g.FillEllipse(b,x-8,206,16,16);
  for(int i=0;i<4;i++)Choice(g,new Rectangle(36+i*114,232,106,32),(40+i*20)+"%",owner.opacityPercent==40+i*20);
- Txt(g,"캡처: "+owner.CaptureMode(),12,Muted,36,280);Right(g,"초기화",13,Ink,482,280);
+ Txt(g,"캡처: "+owner.CaptureMode(),12,Muted,36,280);RightText(g,"초기화",13,Ink,482,280);
  Section(g,324,78,"오버레이 위치");Choice(g,new Rectangle(36,358,218,32),"외부 상단 고정",owner.positionMode==0);Choice(g,new Rectangle(266,358,218,32),"자유 배치",owner.positionMode==2);
- Section(g,410,144,"오버레이 표시 항목");Right(g,"드래그하여 순서 변경",12,Muted,480,419);
+ Section(g,410,144,"오버레이 표시 항목");RightText(g,"드래그하여 순서 변경",12,Muted,480,419);
  for(int i=0;i<7;i++){
   int id=owner.metricOrder[i]-48;
   Rectangle cell=MetricCell(i);
@@ -386,15 +386,17 @@ public class CEX : Form {
   Choice(g,button,active[i]?"ON":"OFF",active[i]);
  }
  Txt(g,"금·일 첫 실행 시",12,Muted,156,692);
- Choice(g,new Rectangle(410,594,74,28),owner.cycleKey==Keys.Oemtilde?"`":owner.cycleKey.ToString(),false);
+ Keys selectedCycleKey=owner.cycleKey;
+ Choice(g,new Rectangle(410,594,74,28),selectedCycleKey==Keys.Oemtilde?"`":selectedCycleKey.ToString(),false);
  return;}
  var rows=new System.Collections.Generic.List<DropItem>(owner.dropState.items??new DropItem[0]);int qty=0;foreach(var r in rows)qty+=r.quantity;
- string[] labels={"누적 금액","시간당 금액","획득 아이템","사냥 시간"};string[] vals={owner.dropTotal.ToString("N0")+"냥",owner.hourlyMinute==0?"--":owner.hourly.ToString("N0")+"냥",qty+"개 / "+rows.Count+"종",owner.HuntText()};
+ long shownTotal=owner.dropTotal,shownHourly=owner.hourly;
+ string[] labels={"누적 금액","시간당 금액","획득 아이템","사냥 시간"};string[] vals={shownTotal.ToString("N0")+"냥",owner.hourlyMinute==0?"--":shownHourly.ToString("N0")+"냥",qty+"개 / "+rows.Count+"종",owner.HuntText()};
  for(int i=0;i<4;i++){int x=24+i%2*242,y=148+i/2*90;Fill(g,new Rectangle(x,y,230,80),PanelColor);Txt(g,labels[i],14,Muted,x+14,y+10,true);Txt(g,vals[i],Math.Min(24,205f/Math.Max(1,vals[i].Length)*1.65f),(i<2||(i==3&&owner.MeasurementPaused()))?owner.Gold():Ink,x+12,y+36,true);}
  Txt(g,"시간당 금액 · 30초마다 갱신",13,Muted,24,334);Line(g,362);Txt(g,"획득 아이템",18,Ink,24,376,true);Txt(g,rows.Count+"종",13,Muted,132,380);string[] sorts={"가격순","수량순","이름순"};for(int i=0;i<3;i++)Choice(g,new Rectangle(280+i*73,372,70,32),sorts[i],sort==i);
  rows.Sort(delegate(DropItem a,DropItem b){return sort==2?String.Compare(a.name,b.name):sort==1?b.quantity.CompareTo(a.quantity):b.subtotal.CompareTo(a.subtotal);});
  scroll=Math.Max(0,Math.Min(scroll,Math.Max(0,rows.Count*112-302)));var state=g.Save();g.SetClip(new Rectangle(24,418,472,302));int yy=418-scroll;
- foreach(var r in rows){if(yy+104>=418&&yy<720){Fill(g,new Rectangle(24,yy,472,104),PanelColor);Fill(g,new Rectangle(36,yy+10,50,50),Selected);var im=Img(r.name);if(im!=null)g.DrawImage(im,new Rectangle(38,yy+12,46,46));Txt(g,r.name,16,Ink,98,yy+10,true);string unit="단가 "+(r.subtotal/Math.Max(1,r.quantity)).ToString("N0")+"냥";Color pc=owner.prices.ContainsKey(r.name)?Accent:Muted;Txt(g,unit,13,pc,98,yy+35);int px;using(var ff=new Font("Malgun Gothic",14,FontStyle.Bold,GraphicsUnit.Pixel))px=98+(int)g.MeasureString(unit,ff).Width+5;using(var pen=new Pen(pc,1.6f)){pen.LineJoin=LineJoin.Round;int py=yy+38;g.DrawPolygon(pen,new[]{new Point(px,py+14),new Point(px+1,py+9),new Point(px+10,py),new Point(px+14,py+4),new Point(px+5,py+13)});g.DrawLine(pen,px+7,py+3,px+11,py+7);g.DrawLine(pen,px+1,py+9,px+5,py+13);}if(yy+35>=418&&yy+55<=720)editHits[new Rectangle(px-4,yy+30,24,28)]=r;Right(g,"×"+r.quantity,20,Ink,482,yy+17,true);Txt(g,"상재 합계",13,Muted,38,yy+76);Right(g,r.subtotal.ToString("N0")+"냥",19,owner.Gold(),482,yy+70,true);}yy+=112;}
+ foreach(var r in rows){if(yy+104>=418&&yy<720){Fill(g,new Rectangle(24,yy,472,104),PanelColor);Fill(g,new Rectangle(36,yy+10,50,50),Selected);var im=Img(r.name);if(im!=null)g.DrawImage(im,new Rectangle(38,yy+12,46,46));Txt(g,r.name,16,Ink,98,yy+10,true);string unit="단가 "+(r.subtotal/Math.Max(1,r.quantity)).ToString("N0")+"냥";Color pc=owner.prices.ContainsKey(r.name)?Accent:Muted;Txt(g,unit,13,pc,98,yy+35);int px;using(var ff=new Font("Malgun Gothic",14,FontStyle.Bold,GraphicsUnit.Pixel))px=98+(int)g.MeasureString(unit,ff).Width+5;using(var pen=new Pen(pc,1.6f)){pen.LineJoin=LineJoin.Round;int py=yy+38;g.DrawPolygon(pen,new[]{new Point(px,py+14),new Point(px+1,py+9),new Point(px+10,py),new Point(px+14,py+4),new Point(px+5,py+13)});g.DrawLine(pen,px+7,py+3,px+11,py+7);g.DrawLine(pen,px+1,py+9,px+5,py+13);}if(yy+35>=418&&yy+55<=720)editHits[new Rectangle(px-4,yy+30,24,28)]=r;RightText(g,"×"+r.quantity,20,Ink,482,yy+17,true);Txt(g,"상재 합계",13,Muted,38,yy+76);RightText(g,r.subtotal.ToString("N0")+"냥",19,owner.Gold(),482,yy+70,true);}yy+=112;}
  g.Restore(state);if(rows.Count*112>302){int sh=Math.Max(18,302*302/(rows.Count*112));int sy=418+(302-sh)*scroll/(rows.Count*112-302);Fill(g,new Rectangle(501,418,5,302),PanelColor,4);Fill(g,new Rectangle(501,sy,5,sh),Muted,4);}if(rows.Count==0)Center(g,"아직 획득한 아이템이 없습니다.",new Rectangle(24,450,472,100),Muted);Txt(g,"드랍 기록 · "+(owner.MeasurementPaused()?"일시정지 ("+owner.hotkey+")":owner.dropWorker!=null&&!owner.dropWorker.HasExited?"인식 프로세스 실행 중":"인식 프로세스 중지"),12,Muted,24,734);
  }
  int dragMetric=-1,overMetric=-1;
@@ -452,7 +454,7 @@ public class CEX : Form {
  static Font FitFont(Graphics g,string value,float width,float size){while(size>8){var f=new Font("Malgun Gothic",size,FontStyle.Bold,GraphicsUnit.Pixel);if(g.MeasureString(value,f).Width<=width)return f;f.Dispose();size-=0.5f;}return new Font("Malgun Gothic",8,FontStyle.Bold,GraphicsUnit.Pixel);}
  static void DrawRight(Graphics g,string text,Font f,Brush b,int right,int y){using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Far;g.DrawString(text,f,b,new PointF(right,y),fmt);}}
  protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);var g=e.Graphics;g.ScaleTransform(uiScale,uiScale);int logicalWidth=(int)Math.Floor(ClientSize.Width/uiScale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
- using(var vf=LabelFont(14))using(var vb=new SolidBrush(Color.FromArgb(220,224,230)))g.DrawString("v0.6.39",vf,vb,12,2);
+ using(var vf=LabelFont(14))using(var vb=new SolidBrush(Color.FromArgb(220,224,230)))g.DrawString("v"+CexUpdate.CurrentVersion,vf,vb,12,2);
  Color tone=hasValue?Tone():Color.FromArgb(180,184,190);
  string[] labels=MetricNames;
  string[] vals={hasValue?Math.Round(ratio*4000).ToString("N0"):"--",HuntText(),AverageText(),battles.ToString("N0")+"회",Money(dropTotal),hourlyMinute==0?"--":Money(hourly),innText};
@@ -630,6 +632,14 @@ public class CEX : Form {
 }
 
 internal static class CexUpdate {
+ // The release workflow reads the first literal Version constructor.
+ internal static readonly Version CurrentVersion = new Version("0.7.0");
+ internal static bool ShouldInstall(string value,bool force){
+  Version candidate;
+  if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
+  int comparison=candidate.CompareTo(CurrentVersion);
+  return comparison>0 || (comparison<0 && force && candidate>=new Version("0.6.30"));
+ }
  const string Root="https://github.com/psw2972-create/CEX/releases/download/v";
  const string Manifest="https://raw.githubusercontent.com/psw2972-create/CEX/main/update-exe.json";
  static void Log(Exception e){try{string d=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CUCKOO","Logs");Directory.CreateDirectory(d);File.AppendAllText(Path.Combine(d,"update.log"),DateTime.Now+" "+e+Environment.NewLine);}catch{}}
@@ -640,7 +650,7 @@ internal static class CexUpdate {
  public static Download Fetch(){string tmp=null;try{
  System.Net.ServicePointManager.SecurityProtocol=(System.Net.SecurityProtocolType)3072;
  using(var w=new Client()){string j=w.DownloadString(Manifest);var m=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string,string>>(j);string v=m["version"],hash=m["sha256"];
- string rollback;bool force=m.TryGetValue("force_rollback",out rollback)&&String.Equals(rollback,"true",StringComparison.OrdinalIgnoreCase);if(!Valid(v))return null;int comparison=new Version(v).CompareTo(new Version("0.6.39"));if(comparison==0||(comparison<0&&(!force||new Version(v)<new Version("0.6.30"))))return null;
+ string rollback;bool force=m.TryGetValue("force_rollback",out rollback)&&String.Equals(rollback,"true",StringComparison.OrdinalIgnoreCase);if(!ShouldInstall(v,force))return null;
  if(!System.Text.RegularExpressions.Regex.IsMatch(hash,"^[a-fA-F0-9]{64}$"))throw new IOException("Invalid hash");
  string exe=Application.ExecutablePath;tmp=Path.Combine(Path.GetDirectoryName(exe),"CEX-update-"+Guid.NewGuid().ToString("N")+".exe");w.DownloadFile(Root+v+"/CUCKOO.exe",tmp);
  if(!Hash(tmp).Equals(hash,StringComparison.OrdinalIgnoreCase))throw new IOException("Update hash mismatch");
