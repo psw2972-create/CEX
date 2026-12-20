@@ -326,6 +326,10 @@ public partial class CEX : Form {
  byte[] innPixels;
  long nextInnProbe, nextInnPoll;
  string innText="--:--:--";
+ const string InnComplete="주막 임무 완료";
+ bool InnBannerVisible(){
+  return innAlerts && inn!=null && inn.ShowBanner(uptime.ElapsedMilliseconds);
+ }
  void PollInn(){
   long now=uptime.ElapsedMilliseconds;
   if(now<nextInnPoll)return;
@@ -333,7 +337,12 @@ public partial class CEX : Form {
   try{
    if(inn==null)inn=new InnTimer(DataFile("inn-timer.txt"));
    DateTime utc=DateTime.UtcNow;
-   inn.Poll(utc,innAlerts,delegate{tray.ShowBalloonTip(5000,"CUCKOO","주막 임무 완료",ToolTipIcon.Info);});
+   inn.Poll(utc,innAlerts,delegate{
+    inn.StartBanner(now);
+    Invalidate();
+    try{tray.ShowBalloonTip(5000,"CUCKOO",InnComplete,ToolTipIcon.Info);}
+    catch(Exception ex){Log("Inn tray notification: "+ex.Message);}
+   });
    innText=inn.Text(utc);
   }catch(Exception ex){nextInnPoll=now+10000;Log("Inn timer: "+ex.Message);}
  }
@@ -546,6 +555,19 @@ public partial class CEX : Form {
  static void DrawRight(Graphics g,string text,Font f,Brush b,int right,int y){using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Far;g.DrawString(text,f,b,new PointF(right,y),fmt);}}
  protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);var g=e.Graphics;g.ScaleTransform(uiScale,uiScale);int logicalWidth=(int)Math.Floor(ClientSize.Width/uiScale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
  using(var vf=LabelFont(14))using(var vb=new SolidBrush(Color.FromArgb(220,224,230)))g.DrawString("v"+CexUpdate.CurrentVersion,vf,vb,12,2);
+ if(InnBannerVisible()){
+  var banner=new Rectangle((logicalWidth-186)/2,1,186,23);
+  using(var shape=Rounded(banner,10))
+  using(var bg=new SolidBrush(Gold()))
+  using(var font=LabelFont(16))
+  using(var fmt=new StringFormat()){
+   fmt.Alignment=fmt.LineAlignment=StringAlignment.Center;
+   g.FillPath(bg,shape);
+   g.DrawString(InnComplete,font,Brushes.Black,banner,fmt);
+  }
+  // Keep labels, values and gauge visible within the existing 108px overlay.
+  g.TranslateTransform(0,9);
+ }
  Color tone=hasValue?Tone():Color.FromArgb(180,184,190);
  string[] labels=MetricNames;
  string[] vals={hasValue?Math.Round(ratio*4000).ToString("N0"):"--",HuntText(),AverageText(),battles.ToString("N0")+"회",Money(dropTotal),hourlyMinute==0?"--":Money(hourly),innText};
@@ -573,7 +595,7 @@ public partial class CEX : Form {
  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
  string lastOverlayPaintState;
- void RefreshOverlay(){if(!Visible)return;string state=String.Join("|",new string[]{hasValue.ToString(),ratio.ToString("R",System.Globalization.CultureInfo.InvariantCulture),HuntText(),AverageText(),battles.ToString(),dropTotal.ToString(),hourly.ToString(),hourlyMinute==0?"0":"1",MeasurementPaused().ToString(),displayMask.ToString(),metricOrder,innText,Width.ToString(),Height.ToString(),uiScale.ToString("R",System.Globalization.CultureInfo.InvariantCulture)});if(state!=lastOverlayPaintState){lastOverlayPaintState=state;Invalidate();}}
+ void RefreshOverlay(){if(!Visible)return;string state=String.Join("|",new string[]{hasValue.ToString(),ratio.ToString("R",System.Globalization.CultureInfo.InvariantCulture),HuntText(),AverageText(),battles.ToString(),dropTotal.ToString(),hourly.ToString(),hourlyMinute==0?"0":"1",MeasurementPaused().ToString(),displayMask.ToString(),metricOrder,innText,InnBannerVisible().ToString(),Width.ToString(),Height.ToString(),uiScale.ToString("R",System.Globalization.CultureInfo.InvariantCulture)});if(state!=lastOverlayPaintState){lastOverlayPaintState=state;Invalidate();}}
  void Hold(){RefreshOverlay();}
  static bool Green(Color c){return c.G>65 && c.G>c.R*1.20 && c.G>c.B*1.8;}
  static bool Gray(Color c){return c.R>=35 && c.R<=110 && Math.Abs(c.R-c.G)<=15 && Math.Abs(c.G-c.B)<=18;}
@@ -734,7 +756,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.3");
+ internal static readonly Version CurrentVersion = new Version("0.7.4");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
@@ -815,6 +837,9 @@ internal sealed class InnTimer {
  readonly string path;
  long due;
  bool notified;
+ long bannerUntil;
+ public void StartBanner(long nowMs){bannerUntil=nowMs+8000;}
+ public bool ShowBanner(long nowMs){return nowMs<bannerUntil;}
  public InnTimer(string path){
   this.path=path;
   if(!File.Exists(path))return;
