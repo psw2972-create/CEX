@@ -23,7 +23,7 @@ public partial class CEX {
   o.ParsePrefs(prefix+"63");
   VerifyDrop(o.displayMask==255,"pre-inn migration");
   o.ParsePrefs(prefix+"127,0123456,1");
-  VerifyDrop(o.metricOrder==DefaultOrder && o.displayMask==255 && o.showDropKinds,"existing default");
+  VerifyDrop(o.metricOrder==DefaultOrder && o.displayMask==255 && !o.showDropKinds,"existing default");
   o.ParsePrefs(prefix+"33,6543210,0");
   VerifyDrop(o.metricOrder=="65743210" && o.displayMask==161,"keep hidden items and order");
   VerifyDrop(!o.innAlerts && !o.hideInactive && o.freePosition==new Point(-42,57),"keep alerts and position");
@@ -60,7 +60,15 @@ public partial class CEX {
     foreach(int width in new[]{81,128,160,180,250}){
      g.Clear(Color.Transparent);
      o.DrawDropMetric(g,0,width);
-     VerifyDrop(bitmap.GetPixel(10,40).A!=0 && bitmap.GetPixel(width,40).A==0,"draw within slot");
+     int white=0,green=0;
+     for(int y=0;y<80;y++)for(int x=0;x<width;x++){
+      Color pixel=bitmap.GetPixel(x,y);
+      if(pixel.A<100)continue;
+      if(pixel.R>220 && pixel.B>220)white++;
+      if(pixel.G>pixel.R+40)green++;
+     }
+     VerifyDrop(white>0 && green>0,"white label and green quantity");
+     VerifyDrop(bitmap.GetPixel(12,15).A==0 && bitmap.GetPixel(width,40).A==0,"no tile background");
     }
    }
   }

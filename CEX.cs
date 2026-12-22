@@ -322,7 +322,7 @@ public partial class CEX : Form {
  const int DropMetric=7;
  const string DefaultOrder="01237456";
  string metricOrder=DefaultOrder;
- bool showDropKinds=true;
+ bool showDropKinds=false;
  string dropCountText="0개", dropKindsText="0종", dropSummary="0개 · 0종";
  string DropText(bool kinds){return kinds?dropSummary:dropCountText;}
  void SetDrops(DropState state){
@@ -349,7 +349,7 @@ public partial class CEX : Form {
   if(now<nextInnPoll)return;
   nextInnPoll=now+250;
   try{
-   if(inn==null)inn=new InnTimer(DataFile("inn-timer.txt"));
+   if(inn==null)inn=new InnTimer(DataFile("inn-timer.txt"),InnTimer.IsUpdateRestart(Environment.GetCommandLineArgs()));
    DateTime utc=DateTime.UtcNow;
    inn.Poll(utc,innAlerts,delegate{
     inn.StartBanner(now);
@@ -419,7 +419,7 @@ public partial class CEX : Form {
    metricOrder=ValidOrder(order,DefaultOrder)?order:DefaultOrder;
   }
   if(p.Length>8)innAlerts=p[8]!="0";
-  showDropKinds=p.Length<10 || p[9]!="0";
+  showDropKinds=p.Length>=10 && p[9]=="1";
  }
  string FormatPrefs(){
   return "0,"+positionMode+","+freeSaved+","+freePosition.X+","+freePosition.Y+","+(hideInactive?"1":"0")+","+displayMask+","+metricOrder+","+(innAlerts?"1":"0")+","+(showDropKinds?"1":"0");
@@ -600,17 +600,16 @@ public partial class CEX : Form {
  static Font FitFont(Graphics g,string value,float width,float size){while(size>8){var f=new Font("Malgun Gothic",size,FontStyle.Bold,GraphicsUnit.Pixel);if(g.MeasureString(value,f).Width<=width)return f;f.Dispose();size-=0.5f;}return new Font("Malgun Gothic",8,FontStyle.Bold,GraphicsUnit.Pixel);}
  static void DrawRight(Graphics g,string text,Font f,Brush b,int right,int y){using(var fmt=new StringFormat()){fmt.Alignment=StringAlignment.Far;g.DrawString(text,f,b,new PointF(right,y),fmt);}}
  void DrawDropMetric(Graphics g,float x,float width){
-  var box=new Rectangle((int)x+2,13,(int)width-4,59);
-  using(var shape=Rounded(box,10))using(var bg=new SolidBrush(Color.FromArgb(52,75,60)))g.FillPath(bg,shape);
   using(var ink=new SolidBrush(Color.FromArgb(133,223,155)))
   using(var fmt=new StringFormat(StringFormatFlags.NoWrap)){
-   fmt.Alignment=fmt.LineAlignment=StringAlignment.Center;
+   fmt.Alignment=StringAlignment.Center;
    string text=DropText(showDropKinds);
    using(var value=FitFont(g,text,width-8,25)){
     bool stack=showDropKinds && value.Size<14;
-    using(var label=FitLabel(g,MetricNames[DropMetric],width-8,stack?13:16))
-     g.DrawString(MetricNames[DropMetric],label,ink,new RectangleF(x,14,width,stack?17:23),fmt);
-    if(!stack)g.DrawString(text,value,ink,new RectangleF(x,36,width,35),fmt);
+    if(stack)fmt.LineAlignment=StringAlignment.Center;
+    using(var label=FitLabel(g,MetricNames[DropMetric],width-6,stack?13:16))
+     g.DrawString(MetricNames[DropMetric],label,Brushes.White,new RectangleF(x,stack?14:16,width,stack?17:23),fmt);
+    if(!stack)g.DrawString(text,value,ink,new RectangleF(x,39,width,35),fmt);
     else{
      using(var amount=FitFont(g,dropCountText,width-8,16))
       g.DrawString(dropCountText,amount,ink,new RectangleF(x,30,width,23),fmt);
@@ -835,7 +834,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.5");
+ internal static readonly Version CurrentVersion = new Version("0.7.6");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
@@ -919,13 +918,18 @@ internal sealed class InnTimer {
  long bannerUntil;
  public void StartBanner(long nowMs){bannerUntil=nowMs+8000;}
  public bool ShowBanner(long nowMs){return nowMs<bannerUntil;}
- public InnTimer(string path){
+ public static bool IsUpdateRestart(string[] args){
+  return args.Length>1 && (args[1]=="--updated" || args[1]=="--skip-update");
+ }
+ public InnTimer(string path,bool updateRestart=false){
   this.path=path;
   if(!File.Exists(path))return;
   var parts=File.ReadAllText(path).Split(',');
   long ticks;
   if(parts.Length==2 && long.TryParse(parts[0],out ticks) && ticks>0 && ticks<=DateTime.MaxValue.Ticks){
-   due=ticks;notified=parts[1]=="1";
+   // A user launch reminds once even if the previous session already notified.
+   // An updater restart continues that session, including pending completions.
+   due=ticks;notified=updateRestart && parts[1]=="1";
   }
  }
  void Save(long next,bool sent){
