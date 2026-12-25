@@ -70,10 +70,60 @@ public partial class CEX : Form {
  void AssignKey(){AssignKey(false);}
  void AssignKey(bool cycle){if(assigning)return;assigning=true;if(pauseRegistered){UnregisterHotKey(Handle,902);pauseRegistered=false;}if(cycleRegistered){UnregisterHotKey(Handle,901);cycleRegistered=false;}try{using(var d=new KeyDialog(this,cycle)){if(d.ShowDialog()==DialogResult.OK){if(d.chosen==(cycle?hotkey:cycleKey)){MessageBox.Show("다른 기능과 중복된 단축키입니다.");return;}if(cycle){cycleKey=d.chosen;SaveMulti();}else{hotkey=d.chosen;File.WriteAllText(DataFile("hotkey.txt"),((int)hotkey).ToString());}}}}catch(Exception e){Log(e.Message);}finally{pauseDown=cycleDown=true;assigning=false;registeredKey=registeredPauseKey=Keys.None;if(opacitySettings!=null)opacitySettings.Invalidate();}}
  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
- void CycleClient(){RefreshClients(true);if(clients.Count==0)return;IntPtr foreground=GetForegroundWindow();int i=clients.FindIndex(v=>v.h==foreground);var h=clients[(i+1)%clients.Count].h;if(IsIconic(h))ShowWindow(h,9);SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x0013);BringWindowToTop(h);bool ok=SetForegroundWindow(h);Log("Cycle request: "+ok+" foreground="+(GetForegroundWindow()==h));}
+ const int MaxClients=6;
+ delegate bool ClientWindowCallback(IntPtr h,IntPtr data);
+ [DllImport("user32.dll")] static extern bool EnumWindows(ClientWindowCallback callback,IntPtr data);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,System.Text.StringBuilder title,int count);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint cmd);
+ // Use window identity, not one Process.MainWindowHandle per process.
+ static System.Collections.Generic.List<Tuple<DateTime,int,IntPtr>> ClientWindows(){
+  var found=new System.Collections.Generic.List<Tuple<DateTime,int,IntPtr>>();
+  var title=new System.Text.StringBuilder(128);
+  bool ok=EnumWindows(delegate(IntPtr h,IntPtr data){
+   if(!IsWindowVisible(h)||GetWindow(h,4)!=IntPtr.Zero)return true; // GW_OWNER
+   if(GetWindowText(h,title,title.Capacity)==0||!title.ToString().Trim().Equals("Gersang",StringComparison.OrdinalIgnoreCase))return true;
+   int pid;
+   if(GetWindowThreadProcessId(h,out pid)==0||pid<=0)return true;
+   DateTime started=DateTime.MaxValue;
+   try{using(var process=Process.GetProcessById(pid))started=process.StartTime;}
+   catch(ArgumentException){return true;}
+   catch(System.ComponentModel.Win32Exception){}
+   catch(InvalidOperationException){return true;}
+   found.Add(Tuple.Create(started,pid,h));
+   return true;
+  },IntPtr.Zero);
+  if(!ok)return null;
+  found.Sort((a,b)=>{
+   int order=a.Item1.CompareTo(b.Item1);
+   if(order==0)order=a.Item2.CompareTo(b.Item2);
+   return order!=0?order:a.Item3.ToInt64().CompareTo(b.Item3.ToInt64());
+  });
+  return found;
+ }
+ void SyncClients(System.Collections.Generic.List<Tuple<DateTime,int,IntPtr>> found){
+  if(found==null)return;
+  clients.RemoveAll(c=>!found.Exists(f=>c.pid==f.Item2 && c.h==f.Item3));
+  foreach(var f in found){
+   if(clients.Count>=MaxClients)break;
+   if(clients.Exists(v=>v.h==f.Item3))continue;
+   int slot=1;
+   while(clients.Exists(v=>v.slot==slot))slot++;
+   var c=new ClientSlot{h=f.Item3,pid=f.Item2,slot=slot};
+   clients.Add(c);
+   QueueRestore(c);
+  }
+  clients.Sort((a,b)=>a.slot.CompareTo(b.slot));
+ }
+ IntPtr NextClient(IntPtr foreground){
+  if(clients.Count==0)return IntPtr.Zero;
+  int i=clients.FindIndex(v=>v.h==foreground);
+  return clients[(i+1)%clients.Count].h;
+ }
+ void CycleClient(){RefreshClients(true);var h=NextClient(GetForegroundWindow());if(h==IntPtr.Zero||!IsWindow(h))return;if(IsIconic(h))ShowWindow(h,9);SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x0013);BringWindowToTop(h);bool ok=SetForegroundWindow(h);Log("Cycle request: "+ok+" foreground="+(GetForegroundWindow()==h));}
  void QueueRestore(ClientSlot c){SavedRect r;if(!restoreEnabled||!positions.TryGetValue(c.slot.ToString(),out r)||r==null||r.W<100||r.H<100)return;c.restoreTarget=r;c.restoreUntil=uptime.ElapsedMilliseconds+5000;}
  bool RestoreClient(ClientSlot c){var r=c.restoreTarget;if(r==null)return c.restoreFailed;if(!restoreEnabled){c.restoreTarget=null;return false;}if(IsIconic(c.h)||IsZoomed(c.h)||!IsWindowVisible(c.h))return true;RECT actual;if(!GetWindowRect(c.h,out actual)||actual.R-actual.L<100||actual.B-actual.T<100)return true;var area=Screen.FromRectangle(new Rectangle(r.X,r.Y,r.W,r.H)).WorkingArea;int w=Math.Min(actual.R-actual.L,area.Width),h=Math.Min(actual.B-actual.T,area.Height);int x=Math.Max(area.Left,Math.Min(r.X,area.Right-w)),y=Math.Max(area.Top,Math.Min(r.Y,area.Bottom-h));bool match=Math.Abs(actual.L-x)<=2&&Math.Abs(actual.T-y)<=2;if(!match){if(!SetWindowPos(c.h,IntPtr.Zero,x,y,0,0,0x0015))Log("Client position restore failed: slot "+c.slot+" error "+Marshal.GetLastWin32Error());}if(uptime.ElapsedMilliseconds>=c.restoreUntil){if(match){c.restoreTarget=null;Log("Client position restored: slot "+c.slot);}else{Log("Client position not confirmed: slot "+c.slot);c.restoreTarget=null;c.restoreFailed=true;Log("Saved position protected: slot "+c.slot);}}return true;}
- void RefreshClients(bool force){if(!force&&uptime.ElapsedMilliseconds<nextSearch)return;nextSearch=uptime.ElapsedMilliseconds+500;clients.RemoveAll(v=>!IsWindow(v.h));var found=new System.Collections.Generic.List<Tuple<DateTime,int,IntPtr>>();foreach(Process p in Process.GetProcesses()){using(p){try{if(p.MainWindowTitle.Trim().Equals("Gersang",StringComparison.OrdinalIgnoreCase)&&p.MainWindowHandle!=IntPtr.Zero)found.Add(Tuple.Create(p.StartTime,p.Id,p.MainWindowHandle));}catch{}}}found.Sort((a,b)=>a.Item1.CompareTo(b.Item1));foreach(var f in found){if(clients.Exists(v=>v.pid==f.Item2))continue;int slot=1;while(clients.Exists(v=>v.slot==slot))slot++;var c=new ClientSlot{h=f.Item3,pid=f.Item2,slot=slot};clients.Add(c);QueueRestore(c);}clients.Sort((a,b)=>a.slot.CompareTo(b.slot));if(!restoreEnabled){foreach(var c in clients){c.restoreTarget=null;c.restoreFailed=false;}return;}bool changed=false;foreach(var c in clients){if(RestoreClient(c))continue;RECT r;if(IsIconic(c.h)||IsZoomed(c.h)||!GetWindowRect(c.h,out r)||r.R-r.L<100||r.B-r.T<100)continue;SavedRect old;if(!positions.TryGetValue(c.slot.ToString(),out old)||old==null||old.X!=r.L||old.Y!=r.T||old.W!=r.R-r.L||old.H!=r.B-r.T){positions[c.slot.ToString()]=new SavedRect{X=r.L,Y=r.T,W=r.R-r.L,H=r.B-r.T};changed=true;}}if(changed||positionsDirty)try{positionsDirty=true;Directory.CreateDirectory(Path.GetDirectoryName(DataFile("client_positions.json")));File.WriteAllText(DataFile("client_positions.json"),Json().Serialize(positions));positionsDirty=false;Log("Client positions saved: "+positions.Count);}catch(Exception e){Log("Position save: "+e.Message);}}
+ void RefreshClients(bool force){if(!force&&uptime.ElapsedMilliseconds<nextSearch)return;nextSearch=uptime.ElapsedMilliseconds+500;SyncClients(ClientWindows());if(!restoreEnabled){foreach(var c in clients){c.restoreTarget=null;c.restoreFailed=false;}return;}bool changed=false;foreach(var c in clients){if(RestoreClient(c))continue;RECT r;if(IsIconic(c.h)||IsZoomed(c.h)||!GetWindowRect(c.h,out r)||r.R-r.L<100||r.B-r.T<100)continue;SavedRect old;if(!positions.TryGetValue(c.slot.ToString(),out old)||old==null||old.X!=r.L||old.Y!=r.T||old.W!=r.R-r.L||old.H!=r.B-r.T){positions[c.slot.ToString()]=new SavedRect{X=r.L,Y=r.T,W=r.R-r.L,H=r.B-r.T};changed=true;}}if(changed||positionsDirty)try{positionsDirty=true;Directory.CreateDirectory(Path.GetDirectoryName(DataFile("client_positions.json")));File.WriteAllText(DataFile("client_positions.json"),Json().Serialize(positions));positionsDirty=false;Log("Client positions saved: "+positions.Count);}catch(Exception e){Log("Position save: "+e.Message);}}
  void PublishTarget(IntPtr h){try{if(dropFolder!=null)File.WriteAllText(Path.Combine(dropFolder,"target.txt"),h.ToInt64().ToString());}catch(Exception e){Log(e.Message);}}
  bool MeasurementPaused(){return paused||(huntStarted&&!huntTime.IsRunning);}
  string lastPausePath="",lastPauseValue="";
@@ -834,7 +884,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.6");
+ internal static readonly Version CurrentVersion = new Version("0.7.7");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;

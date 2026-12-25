@@ -93,6 +93,15 @@ def resolve(name,names,families=None):
   return result
  return resolve_uncached(k,names,families)
 
+# Unlike crystals, each seal has a unique Korean name before the element.
+SEAL_NAME=re.compile(r'(고대(?:땅|물|불|바람|뇌)의인장)(?:\([^()]{0,3}\)?|\))?')
+
+def korean_seal(k,rows):
+ m=SEAL_NAME.fullmatch(k)
+ if not m:return None
+ hits=[r for r in rows if norm(r['name']).split('(',1)[0]==m[1]]
+ return hits[0] if len(hits)==1 else None
+
 def resolve_uncached(k,names,families):
  if k=='혈질려' and '철질려' in names:return names['철질려'],'fuzzy'
  if k in names and ('거래불가' in k or '주술비법' in k):
@@ -103,6 +112,9 @@ def resolve_uncached(k,names,families):
  stem=family_key_for(k)
  # All elemental suffixes, including apparently correct OCR, require artwork.
  # A bare stem is eligible only when it is not itself an exact non-element item.
+ if stem=='고대인장':
+  seal=korean_seal(k,families.get(stem,()))
+  if seal:return [seal],'exact'
  if stem in families:
   return families[stem],'attribute'
  if stem=='현자의원식' and '현자의원석' in families:
@@ -919,7 +931,7 @@ def main():
       confirmed=None
       if verified and winner is not None and len(G[winner])==1:
        confirmed=allowed.get(str(G[winner][0]['id']))
-      exact=[r for r in rows if norm(r['name'])==norm(raw) or (family_key=='고대인장' and norm(r['name']).split('(')[0]==norm(raw))]
+      exact=[r for r in rows if norm(r['name'])==norm(raw)]
       if len(exact)==1 and confirmed is None:confirmed=exact[0]
       if confirmed is None and hanja_name:
        confirmed=next((r for r in rows if r['name']==hanja_name),None)
@@ -929,7 +941,7 @@ def main():
 
       elif len(rows)==1:
        name=rows[0]['name'];kind='attribute_single'
-      elif family_key in attribute_memory:
+      elif family_key!='고대인장' and family_key in attribute_memory:
        name=attribute_memory[family_key];kind='attribute_inferred';attribute_inferred+=1
       else:
        name=family_key+' (미확정)';kind='attribute_unresolved';attribute_unresolved+=1;status='review';price=0

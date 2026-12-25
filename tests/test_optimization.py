@@ -130,4 +130,21 @@ class OptimizationTests(unittest.TestCase):
         self.assertEqual(qty['현자의원석 (미확정)'],1);self.assertEqual(qty['other'],0)
         self.assertEqual(len(stream.getvalue().splitlines()),4)
 
+
+class AncientSealTests(unittest.TestCase):
+    def test_korean_seal_priority(self):
+        names=engine.NameIndex()
+        for i,(word,suffix) in enumerate(zip(('땅','물','불','바람','뇌'),'土水火風雷')):
+            name=f'고대 {word}의 인장({suffix})'
+            names[engine.norm(name)].append(dict(id=i,name=name,include_profit=True,profit_price=43332))
+        families=engine.element_families(names)
+        for row in families['고대인장']:
+            base=row['name'].split('(')[0]
+            for suffix in ('','(土)','(火)','(水)','(風)','(雷)','(士)','(토)','(±)','()','(土','（火）'):
+                raw,qty,verb=engine.messages(f'[테스트]님이 [{base}{suffix}] 2개를 획득하였습니다.')[0]
+                rows,kind=engine.resolve(raw,names,families)
+                self.assertEqual((rows,kind,engine.value(rows)*qty,verb),([row],'exact',86664,'획득'))
+        for text in ('고대인장(士)','고대 얼음의 인장(土)','고대 땅의 인장(거래불가)','고대 땅의 인장 조각'):
+            self.assertNotEqual(engine.resolve(text,names,families)[1],'exact')
+        self.assertIsNone(engine.korean_seal(engine.norm(row["name"]),[row,row]))
 if __name__=='__main__':unittest.main()
