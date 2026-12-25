@@ -220,14 +220,54 @@ public partial class CEX : Form {
 
  static string Money(long n){return n>=100000000?(n/100000000.0).ToString("0.00")+"억":n>=10000?(n/10000.0).ToString("0.0")+"만":n.ToString("N0");}
  long restoredTicks; DropState priorDrop=new DropState();
- TimeSpan HuntElapsed{get{return TimeSpan.FromTicks(restoredTicks)+huntTime.Elapsed;}}
+ // Both clocks accumulate independently. The session stopwatch still controls
+ // idle pause, updates and drop collection, including delayed post-battle loot.
+ struct CombatDuration {
+  public long milliseconds;
+  long start,last;
+  bool tracking,confirmed;
+  public void Stop(){tracking=confirmed=false;}
+  public void Sample(long now,bool clock,bool active,bool end){
+   // Only bridge short detection gaps bounded by battle evidence.
+   if(tracking && (now<last || now-last>600))Stop();
+   if(end){
+    if(confirmed)milliseconds+=now-last;
+    Stop();return;
+   }
+   if(!clock)return;
+   if(!tracking){tracking=true;start=now;}
+   if(active){
+    milliseconds+=now-(confirmed?last:start);
+    confirmed=true;
+   }
+   last=now;
+  }
+ }
+ CombatDuration combatDuration;
+ bool battleOnly;
+ TimeSpan SessionElapsed{get{return TimeSpan.FromTicks(restoredTicks)+huntTime.Elapsed;}}
+ TimeSpan HuntElapsed{get{return battleOnly?TimeSpan.FromMilliseconds(combatDuration.milliseconds):SessionElapsed;}}
+ void SelectBattleTime(bool enabled){
+  battleOnly=enabled;
+  double seconds=HuntElapsed.TotalSeconds;
+  hourlyMinute=(long)(seconds/30);
+  hourly=hourlyMinute>0?(long)(dropTotal*3600.0/seconds):0;
+ }
+ void RestoreClocks(UpdateState v){
+  restoredTicks=v.ticks;
+  // Older updates retained completed battle durations for the average.
+  combatDuration=new CombatDuration{milliseconds=v.combatMs??(long)Math.Round(v.seconds*1000)};
+ }
+ void ResetClocks(){
+  huntTime.Reset();restoredTicks=0;combatDuration=new CombatDuration();
+ }
  DropItem[] CombinedDrop(){var d=new System.Collections.Generic.Dictionary<string,DropItem>();foreach(var state in new[]{priorDrop,rawDrop})foreach(var r in state.items??new DropItem[0]){DropItem x;if(!d.TryGetValue(r.name,out x)){x=new DropItem{name=r.name};d.Add(r.name,x);}x.quantity+=r.quantity;x.subtotal+=r.subtotal;}return new System.Collections.Generic.List<DropItem>(d.Values).ToArray();}
- public class UpdateState{public long ticks{get;set;}public int battles{get;set;}public int measured{get;set;}public double seconds{get;set;}public bool started{get;set;}public bool paused{get;set;}public bool running{get;set;}public DropItem[] items{get;set;}}
+ public class UpdateState{public long? combatMs{get;set;}public long ticks{get;set;}public int battles{get;set;}public int measured{get;set;}public double seconds{get;set;}public bool started{get;set;}public bool paused{get;set;}public bool running{get;set;}public DropItem[] items{get;set;}}
  string UpdateStatePath(){return DataFile("update-session.json");}
- void RestoreUpdate(){var a=Environment.GetCommandLineArgs();if(a.Length<2||(a[1]!="--updated"&&a[1]!="--skip-update")){try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}return;}try{if(File.Exists(UpdateStatePath())){var v=Json().Deserialize<UpdateState>(File.ReadAllText(UpdateStatePath()));restoredTicks=v.ticks;battles=v.battles;measuredBattles=v.measured;totalBattleSeconds=v.seconds;huntStarted=v.started;priorDrop=new DropState{items=v.items};SetManualPause(v.paused);if(v.running&&!v.paused){BeginHunt();idleSince=uptime.ElapsedMilliseconds;}Reprice();hourlyMinute=(long)(HuntElapsed.TotalSeconds/30);if(hourlyMinute>0)hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);File.Delete(UpdateStatePath());}if(a[1]=="--updated")tray.ShowBalloonTip(5000,"CUCKOO 업데이트 완료",Text+" / 변경사항: GitHub Releases",ToolTipIcon.Info);}catch(Exception e){Log(e.ToString());}}
+ void RestoreUpdate(){var a=Environment.GetCommandLineArgs();if(a.Length<2||(a[1]!="--updated"&&a[1]!="--skip-update")){try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}return;}try{if(File.Exists(UpdateStatePath())){var v=Json().Deserialize<UpdateState>(File.ReadAllText(UpdateStatePath()));RestoreClocks(v);battles=v.battles;measuredBattles=v.measured;totalBattleSeconds=v.seconds;huntStarted=v.started;priorDrop=new DropState{items=v.items};SetManualPause(v.paused);if(v.running&&!v.paused){BeginHunt();idleSince=uptime.ElapsedMilliseconds;}Reprice();hourlyMinute=(long)(HuntElapsed.TotalSeconds/30);if(hourlyMinute>0)hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);File.Delete(UpdateStatePath());}if(a[1]=="--updated")tray.ShowBalloonTip(5000,"CUCKOO 업데이트 완료",Text+" / 변경사항: GitHub Releases",ToolTipIcon.Info);}catch(Exception e){Log(e.ToString());}}
  volatile bool checkingUpdate; volatile CexUpdate.Download pendingUpdate; long nextUpdateCheck;
  void StartUpdateCheck(){if(checkingUpdate||pendingUpdate!=null)return;checkingUpdate=true;nextUpdateCheck=uptime.ElapsedMilliseconds+300000;System.Threading.ThreadPool.QueueUserWorkItem(delegate{try{pendingUpdate=CexUpdate.Fetch();}finally{checkingUpdate=false;}});}
- void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{nextDropRead=0;ReadDrop();var v=new UpdateState{ticks=HuntElapsed.Ticks,battles=battles,measured=measuredBattles,seconds=totalBattleSeconds,started=huntStarted,paused=paused,running=huntTime.IsRunning,items=CombinedDrop()};File.WriteAllText(UpdateStatePath(),Json().Serialize(v));CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
+ void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{nextDropRead=0;ReadDrop();var v=new UpdateState{ticks=SessionElapsed.Ticks,combatMs=combatDuration.milliseconds,battles=battles,measured=measuredBattles,seconds=totalBattleSeconds,started=huntStarted,paused=paused,running=huntTime.IsRunning,items=CombinedDrop()};File.WriteAllText(UpdateStatePath(),Json().Serialize(v));CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
  void StartDrop(){try{
  SetDrops(new DropState());hourly=0;hourlyMinute=0;rawDrop=new DropState();lastDropJson=null;dropFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CUCKOO","sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dropFolder);SyncDropPause();
  LaunchDrop();}catch(Exception ex){Log(ex.ToString());}}
@@ -367,6 +407,7 @@ public partial class CEX : Form {
   }else huntClockFrames=0;
   if(pendingBattle||result||huntClockFrames>=3)ObserveGauge(false);
   else missingTime.Reset();
+  if(!result)combatDuration.Sample(uptime.ElapsedMilliseconds,clock&&!resultLatched,pendingBattle&&huntTime.IsRunning,false);
  }
  bool ResumeOnClock(bool clock,bool result,long now){
   if(result){pauseWaitForEnd=false;ResetResumeEvidence();return false;}
@@ -385,6 +426,7 @@ public partial class CEX : Form {
   if(pauseWaitForEnd)return false;
   // Two hits in a short window tolerate intermittent misses at 100 ms polling.
   if(firstResumeClock<0||now-firstResumeClock>600){firstResumeClock=now;return false;}
+  combatDuration.Sample(firstResumeClock,true,false,false);
   SetManualPause(false);
   countedByResult=resultLatched=battleInterrupted=false;
   battleStart=gaugeLostAt=-1;
@@ -395,6 +437,7 @@ public partial class CEX : Form {
   return true;
  }
  void ObserveBattleClock(bool clock,bool field,bool result){
+ if(field||result)combatDuration.Sample(uptime.ElapsedMilliseconds,false,false,true);
  lastObservedClock=clock;lastObservedResult=result;
  if(field){pauseWaitForEnd=false;ResetResumeEvidence();}
  if(paused)return;
@@ -404,14 +447,14 @@ public partial class CEX : Form {
  if(result){huntClockFrames=0;lastResultSeen=now;if(!resultLatched){resultLatched=true;if(battleStart>=0&&!battleInterrupted){double elapsed=(now-battleStart)/1000.0;totalBattleSeconds+=elapsed;measuredBattles++;Log("Battle measured: "+elapsed.ToString("F2")+"s; samples="+measuredBattles+"; count="+battles);}if(battleStart>=0&&!countedByResult&&!logicalBaseClient){battles++;countedByResult=true;pendingBattle=false;missingTime.Reset();idleSince=now;Log("Battle counted by result");}battleStart=-1;gaugeLostAt=-1;}return;}
  if(clock&&resultLatched&&lastResultSeen>=0&&now-lastResultSeen>1500){resultLatched=false;countedByResult=false;} if(clock&&!resultLatched){if(battleStart<0){battleStart=(gaugeLostAt>=0&&now-gaugeLostAt<=15000)?gaugeLostAt:now;Log("Battle start: backfill="+(now-battleStart)+"ms");battleInterrupted=false;countedByResult=false;}}
  }
- void PauseHunt(){ResetResumeEvidence();huntTime.Stop();idleSince=-1;SyncDropPause();}
+ void PauseHunt(){combatDuration.Stop();ResetResumeEvidence();huntTime.Stop();idleSince=-1;SyncDropPause();}
  void BeginHunt(){huntStarted=true;huntTime.Start();idleSince=-1;SyncDropPause();}
  void UpdateHunt(){if(huntTime.IsRunning && idleSince>=0 && uptime.ElapsedMilliseconds-idleSince>=60000){PauseHunt();if(opacitySettings!=null)opacitySettings.Invalidate();}}
  string HuntText(){TimeSpan t=HuntElapsed;return string.Format("{0:00}:{1:00}:{2:00}",(long)t.TotalHours,t.Minutes,t.Seconds);}
 
  void InterruptCount(){lastObservedClock=lastObservedResult=false;huntClockFrames=0;gaugeLostAt=-1;countedByResult=false;lastResultSeen=-1;resultLatched=false;battleStart=-1;missingTime.Reset();pendingBattle=false;fieldSeen=false;PauseHunt();}
  // Unknown screen is not a battle. Keep the clock running for the normal grace period.
- void CaptureUnavailable(){huntClockFrames=0;gaugeLostAt=-1;ResetResumeEvidence();if(battleStart>=0)battleInterrupted=true;missingTime.Reset();fieldSeen=false;if(huntTime.IsRunning && idleSince<0)idleSince=uptime.ElapsedMilliseconds;RefreshOverlay();}
+ void CaptureUnavailable(){combatDuration.Stop();huntClockFrames=0;gaugeLostAt=-1;ResetResumeEvidence();if(battleStart>=0)battleInterrupted=true;missingTime.Reset();fieldSeen=false;if(huntTime.IsRunning && idleSince<0)idleSince=uptime.ElapsedMilliseconds;RefreshOverlay();}
  void ObserveGauge(bool found){if(paused){fieldSeen=found;missingTime.Reset();return;}
  if(!found){if(pendingBattle){BeginHunt();return;}if(fieldSeen){if(!missingTime.IsRunning)missingTime.Start();if(missingTime.ElapsedMilliseconds>=1000){pendingBattle=true;BeginHunt();}}return;}
  if(pendingBattle || (fieldSeen && missingTime.IsRunning && missingTime.ElapsedMilliseconds>=1000)){if(!countedByResult)battles++;if(!pendingBattle)BeginHunt();pendingBattle=false;if(huntTime.IsRunning)idleSince=uptime.ElapsedMilliseconds;}
@@ -545,9 +588,10 @@ public partial class CEX : Form {
   }
   if(p.Length>8)innAlerts=p[8]!="0";
   showDropKinds=p.Length>=10 && p[9]=="1";
+  battleOnly=p.Length>10 && p[10]=="1";
  }
  string FormatPrefs(){
-  return "0,"+positionMode+","+freeSaved+","+freePosition.X+","+freePosition.Y+","+(hideInactive?"1":"0")+","+displayMask+","+metricOrder+","+(innAlerts?"1":"0")+","+(showDropKinds?"1":"0");
+  return "0,"+positionMode+","+freeSaved+","+freePosition.X+","+freePosition.Y+","+(hideInactive?"1":"0")+","+displayMask+","+metricOrder+","+(innAlerts?"1":"0")+","+(showDropKinds?"1":"0")+(battleOnly?",1":"");
  }
  void LoadPrefs(){try{ParsePrefs(File.ReadAllText(PrefPath()));}catch{}if(positionMode!=0&&positionMode!=2)positionMode=0;Invalidate();}
  void SavePrefs(){try{Directory.CreateDirectory(Path.GetDirectoryName(PrefPath()));File.WriteAllText(PrefPath(),FormatPrefs());}catch{}}
@@ -558,7 +602,7 @@ public partial class CEX : Form {
 
  Form trayPopup;
  void OpenTray(){if(trayPopup!=null&&!trayPopup.IsDisposed){trayPopup.Close();return;}var f=new TrayPopup(this);trayPopup=f;f.FormClosed+=(a,b)=>trayPopup=null;f.Show();f.Activate();}
- void ResetRecords(){if(AskReset()){StopDrop();SetManualPause(false);try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}InterruptCount();huntTime.Reset();restoredTicks=0;priorDrop=new DropState();huntStarted=false;battles=0;measuredBattles=0;totalBattleSeconds=0;StartDrop();Invalidate();}}
+ void ResetRecords(){if(AskReset()){StopDrop();SetManualPause(false);try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}InterruptCount();ResetClocks();priorDrop=new DropState();huntStarted=false;battles=0;measuredBattles=0;totalBattleSeconds=0;StartDrop();Invalidate();}}
  void TrayAction(int k){if(k==0){overlayEnabled=!overlayEnabled;if(!overlayEnabled)Hide();else Tick();}else if(k==1)OpenOpacitySettings();else if(k==2){quitting=true;Close();}}
  class Painted:Form{
  protected float scale; protected CEX owner;
@@ -643,16 +687,16 @@ public partial class CEX : Form {
  Choice(g,DropModeButton(false),"총 개수",!owner.showDropKinds);
  Choice(g,DropModeButton(true),"개수 + 종류",owner.showDropKinds);
  Section(g,562,190,"기타 설정");
- string[] other={"클라이언트 전환","클라이언트 위치 자동 복원","비활성화 시 오버레이 자동 숨기기","백칠퀘 알림","주막 임무 알림"};
- bool[] active={owner.cycleEnabled,owner.restoreEnabled,owner.hideInactive,owner.baekchilEnabled,owner.innAlerts};
- for(int i=0;i<5;i++){
+ string[] other={"클라이언트 전환","클라이언트 위치 자동 복원","비활성화 시 오버레이 자동 숨기기","백칠퀘 알림","주막 임무 알림","전투 시간만 집계"};
+ bool[] active={owner.cycleEnabled,owner.restoreEnabled,owner.hideInactive,owner.baekchilEnabled,owner.innAlerts,owner.battleOnly};
+ for(int i=0;i<other.Length;i++){
   var button=SettingButton(i);
-  Txt(g,other[i],14,Ink,36,button.Y+5);
+  Txt(g,other[i],14,Ink,36,button.Y+2);
   Choice(g,button,active[i]?"ON":"OFF",active[i]);
  }
- Txt(g,"금·일 첫 실행 시",12,Muted,156,692);
+ Txt(g,"금·일 0시 또는 첫 실행",12,Muted,156,SettingButton(3).Y+3);
  Keys selectedCycleKey=owner.cycleKey;
- Choice(g,new Rectangle(410,594,74,28),selectedCycleKey==Keys.Oemtilde?"`":selectedCycleKey.ToString(),false);
+ Choice(g,new Rectangle(410,593,74,24),selectedCycleKey==Keys.Oemtilde?"`":selectedCycleKey.ToString(),false);
  return;}
  var rows=new System.Collections.Generic.List<DropItem>(owner.dropState.items??new DropItem[0]);
  long shownTotal=owner.dropTotal,shownHourly=owner.hourly;
@@ -667,7 +711,7 @@ public partial class CEX : Form {
  int dragMetric=-1,overMetric=-1;
  static Rectangle DropModeButton(bool kinds){return new Rectangle(kinds?352:220,510,128,32);}
  static Rectangle MetricCell(int i){return new Rectangle(36+i%3*151,404+i/3*34,144,30);}
- static Rectangle SettingButton(int i){return new Rectangle(i==0?330:410,594+i*31,74,28);}
+ static Rectangle SettingButton(int i){return new Rectangle(i==0?330:410,593+i*26,74,24);}
  static int MetricAt(Point pt){for(int i=0;i<MetricNames.Length;i++)if(MetricCell(i).Contains(pt))return i;return -1;}
  void Slide(int x){owner.SetOpacityPercent(Math.Max(20,Math.Min(100,((20+(int)Math.Round((x-36)*80.0/448)+2)/5)*5)));Invalidate();}
  protected override void OnMouseDown(MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;Point p=Logical(e.Location);if(new Rectangle(464,16,40,48).Contains(p)){closePressed=true;Capture=true;return;}if(new Rectangle(420,16,40,48).Contains(p)){resetPressed=true;Capture=true;return;}if(new Rectangle(376,16,40,48).Contains(p)){eyePressed=true;Capture=true;return;}if(new Rectangle(288,16,40,48).Contains(p)){owner.AssignKey();Invalidate();return;}if(new Rectangle(332,16,40,48).Contains(p)){owner.TogglePause();Invalidate();return;}if(p.Y<80){windowDrag=true;windowOffset=e.Location;Capture=true;return;}if(p.Y>=88&&p.Y<=130){tab=p.X<180?0:p.X<340?1:2;scroll=0;search.Visible=tab==2;Invalidate();return;}foreach(var hit in editHits)if(hit.Key.Contains(p)){owner.EditPrice(hit.Value.name,hit.Value.subtotal/Math.Max(1,hit.Value.quantity));Invalidate();return;}if(tab==2)return;if(tab==1){if(p.Y>=372&&p.Y<=404&&p.X>=280){sort=Math.Min(2,(p.X-280)/73);scroll=0;Invalidate();}return;}
@@ -677,7 +721,7 @@ public partial class CEX : Form {
    int mask=owner.displayMask^(1<<(owner.metricOrder[index]-48));
    if(mask!=0){owner.displayMask=mask;owner.SavePrefs();owner.Invalidate();}
   }else{dragMetric=overMetric=index;Capture=true;}
- }else if(new Rectangle(410,594,74,28).Contains(p))owner.AssignKey(true);
+ }else if(new Rectangle(410,593,74,24).Contains(p))owner.AssignKey(true);
  else if(DropModeButton(false).Contains(p)||DropModeButton(true).Contains(p)){
   owner.showDropKinds=DropModeButton(true).Contains(p);
   owner.SavePrefs();owner.Invalidate();
@@ -687,6 +731,7 @@ public partial class CEX : Form {
  else if(SettingButton(2).Contains(p)){owner.hideInactive=!owner.hideInactive;owner.SavePrefs();owner.Tick();}
  else if(SettingButton(3).Contains(p))owner.ToggleBaekchil();
  else if(SettingButton(4).Contains(p)){owner.innAlerts=!owner.innAlerts;owner.SavePrefs();}
+ else if(SettingButton(5).Contains(p)){owner.SelectBattleTime(!owner.battleOnly);owner.SavePrefs();owner.Invalidate();}
  Invalidate();}
  protected override void OnMouseMove(MouseEventArgs e){if(dragMetric>=0){overMetric=MetricAt(Logical(e.Location));Invalidate();return;}if(windowDrag){Location=new Point(Cursor.Position.X-windowOffset.X,Cursor.Position.Y-windowOffset.Y);}else if(dragging)Slide(Logical(e.Location).X);else{Point p=Logical(e.Location);int hit=new Rectangle(420,16,40,48).Contains(p)?1:new Rectangle(376,16,40,48).Contains(p)?2:0;if(hit!=tipShown){tipShown=hit;resetTip.Hide(this);if(hit!=0)resetTip.Show(hit==1?"사냥 및 상재 기록 초기화":owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시",this,e.X,e.Y+18,1800);}Cursor=hit!=0?Cursors.Hand:Cursors.Default;}}
  protected override void OnMouseUp(MouseEventArgs e){
@@ -959,7 +1004,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.7");
+ internal static readonly Version CurrentVersion = new Version("0.7.8");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
