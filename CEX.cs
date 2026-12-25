@@ -66,30 +66,87 @@ public partial class CEX : Form {
  bool cycleRegistered,pauseRegistered; Keys registeredKey,registeredPauseKey; bool registeredEnabled;
  void SyncPauseKey(){if(assigning||registeredPauseKey==hotkey)return;if(pauseRegistered)UnregisterHotKey(Handle,902);pauseRegistered=false;registeredPauseKey=hotkey;uint mods=0x4000;if((hotkey&Keys.Alt)!=0)mods|=1;if((hotkey&Keys.Control)!=0)mods|=2;if((hotkey&Keys.Shift)!=0)mods|=4;pauseRegistered=RegisterHotKey(Handle,902,mods,(uint)(hotkey&Keys.KeyCode));int error=pauseRegistered?0:Marshal.GetLastWin32Error();Log("Pause hotkey registered: "+pauseRegistered+" key="+hotkey+" error="+error);}
  void SyncCycleKey(){if(assigning)return;if(registeredKey==cycleKey&&registeredEnabled==cycleEnabled)return;if(cycleRegistered)UnregisterHotKey(Handle,901);cycleRegistered=false;registeredKey=cycleKey;registeredEnabled=cycleEnabled;if(cycleEnabled&&cycleKey!=hotkey){uint mods=0x4000;if((cycleKey&Keys.Alt)!=0)mods|=1;if((cycleKey&Keys.Control)!=0)mods|=2;if((cycleKey&Keys.Shift)!=0)mods|=4;cycleRegistered=RegisterHotKey(Handle,901,mods,(uint)(cycleKey&Keys.KeyCode));Log("Cycle hotkey registered: "+cycleRegistered);}}
- long lastCycleAt=-1000;
- bool AcceptCycle(long now){
-  // Both WM_HOTKEY and the polling timer run on the UI thread.
-  if(cycleDown || now-lastCycleAt<85)return false;
-  lastCycleAt=now;
-  cycleDown=true;
-  return true;
+ enum CycleAction { Ignore, Wait, Switch, Retry }
+ long pollAt=-1,lastCycleAt=-1000;
+ IntPtr pollOrigin;
+ bool lastWasPoll;
+ void ResetCycle(){
+  pollAt=-1;lastCycleAt=-1000;lastWasPoll=false;
+  cycleTarget=IntPtr.Zero;cycleDown=true;
  }
- void CycleInput(string source){
-  if(assigning||!cycleEnabled||cycleKey==hotkey)return;
-  if(!AcceptCycle(uptime.ElapsedMilliseconds))return;
-  try{CycleClient(source);}catch(Exception ex){Log("Cycle error: "+ex.Message);}
+ CycleAction OnCycleEdge(bool message,long now,long age=0){
+  if(message && age>500)return CycleAction.Ignore;
+  if(message && pollAt>=0){
+   pollAt=-1;
+  }else if(message && lastWasPoll && now-lastCycleAt<=500 && (cycleDown||now-lastCycleAt<85||age>=now-lastCycleAt)){
+   lastWasPoll=false;
+   return CycleAction.Retry;
+  }else{
+   if(cycleDown||now-lastCycleAt<85||pollAt>=0)return CycleAction.Ignore;
+   if(!message && cycleRegistered){
+    pollAt=now;
+    return CycleAction.Wait;
+   }
+  }
+  lastWasPoll=!message;lastCycleAt=now;
+  return CycleAction.Switch;
+ }
+ bool PollDue(long now){
+  if(pollAt<0||now-pollAt<100)return false;
+  bool timely=now-pollAt<=500;
+  pollAt=-1;
+  if(timely){lastWasPoll=true;lastCycleAt=now;}
+  return timely;
+ }
+ bool CanCycle(){return !assigning&&cycleEnabled&&cycleKey!=hotkey;}
+ void CycleInput(bool message){
+  if(!CanCycle() || (message&&!cycleRegistered))return;
+  long now=uptime.ElapsedMilliseconds,waiting=pollAt;
+  long age=message?unchecked((uint)(Environment.TickCount-GetMessageTime())):0;
+  CycleAction action=OnCycleEdge(message,now,age);
+  if(message && action!=CycleAction.Ignore)cycleDown=true;
+  try{
+   if(action==CycleAction.Wait){cycleTarget=IntPtr.Zero;pollOrigin=GetForegroundWindow();return;}
+   if(action==CycleAction.Ignore){
+    if(message)Log("Cycle hotkey ignored atMs="+now+" lastMs="+lastCycleAt);
+    return;
+   }
+   if(action==CycleAction.Retry){
+    int pid;
+    if(cycleTarget!=IntPtr.Zero && GetForegroundWindow()==cycleOrigin &&
+       IsWindowVisible(cycleTarget) && GetWindowThreadProcessId(cycleTarget,out pid)!=0 && pid==cyclePid && SlotOf(cycleTarget)>0){
+     cycleRetried=true;cycleCheckAt=now+150;
+     bool ok=ActivateClient(cycleTarget);
+     Log("Cycle late hotkey #"+cycleId+" delayMs="+(now-lastCycleAt)+" accepted="+ok);
+    }else Log("Cycle late hotkey skipped #"+cycleId+" delayMs="+(now-lastCycleAt));
+    return;
+   }
+   if(waiting>=0 && (now-waiting>500||GetForegroundWindow()!=pollOrigin)){
+    Log("Cycle hotkey cancelled: stale or focus changed");return;
+   }
+   CycleClient(message?"hotkey":"poll",waiting<0?0:now-waiting);
+  }catch(Exception ex){Log("Cycle error: "+ex.Message);}
+ }
+ void PollCycle(bool pressed){
+  if(!CanCycle()){ResetCycle();return;}
+  long now=uptime.ElapsedMilliseconds,waiting=pollAt;
+  if(PollDue(now)){
+   if(GetForegroundWindow()==pollOrigin)CycleClient("poll",now-waiting);
+   else{lastWasPoll=false;Log("Cycle poll cancelled: focus changed");}
+  }
+  if(pressed&&!cycleDown)CycleInput(false);
+  cycleDown=pressed;
+  VerifyCycle();
  }
  void PollKeys(){
   SyncPauseKey();SyncCycleKey();
   bool p=ShortcutPressed(hotkey),c=ShortcutPressed(cycleKey);
   if(!assigning && p&&!pauseDown)TogglePause();
-  if(c && !cycleDown)CycleInput("poll");
-  pauseDown=p;cycleDown=c;
-  VerifyCycle();
+  pauseDown=p;PollCycle(c);
  }
  void AssignKey(){AssignKey(false);}
- void AssignKey(bool cycle){if(assigning)return;assigning=true;if(pauseRegistered){UnregisterHotKey(Handle,902);pauseRegistered=false;}if(cycleRegistered){UnregisterHotKey(Handle,901);cycleRegistered=false;}try{using(var d=new KeyDialog(this,cycle)){if(d.ShowDialog()==DialogResult.OK){if(d.chosen==(cycle?hotkey:cycleKey)){MessageBox.Show("다른 기능과 중복된 단축키입니다.");return;}if(cycle){cycleKey=d.chosen;SaveMulti();}else{hotkey=d.chosen;File.WriteAllText(DataFile("hotkey.txt"),((int)hotkey).ToString());}}}}catch(Exception e){Log(e.Message);}finally{pauseDown=cycleDown=true;assigning=false;registeredKey=registeredPauseKey=Keys.None;if(opacitySettings!=null)opacitySettings.Invalidate();}}
- [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+ void AssignKey(bool cycle){if(assigning)return;assigning=true;ResetCycle();if(pauseRegistered){UnregisterHotKey(Handle,902);pauseRegistered=false;}if(cycleRegistered){UnregisterHotKey(Handle,901);cycleRegistered=false;}try{using(var d=new KeyDialog(this,cycle)){if(d.ShowDialog()==DialogResult.OK){if(d.chosen==(cycle?hotkey:cycleKey)){MessageBox.Show("다른 기능과 중복된 단축키입니다.");return;}if(cycle){cycleKey=d.chosen;SaveMulti();}else{hotkey=d.chosen;File.WriteAllText(DataFile("hotkey.txt"),((int)hotkey).ToString());}}}}catch(Exception e){Log(e.Message);}finally{pauseDown=cycleDown=true;assigning=false;registeredKey=registeredPauseKey=Keys.None;if(opacitySettings!=null)opacitySettings.Invalidate();}}
+ [DllImport("user32.dll")] static extern int GetMessageTime();
  const int MaxClients=6;
  delegate bool ClientWindowCallback(IntPtr h,IntPtr data);
  [DllImport("user32.dll")] static extern bool EnumWindows(ClientWindowCallback callback,IntPtr data);
@@ -153,26 +210,34 @@ public partial class CEX : Form {
  }
  static bool ActivateClient(IntPtr h){
   if(IsIconic(h))ShowWindow(h,9);
-  SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x0013);
-  BringWindowToTop(h);
   return SetForegroundWindow(h);
  }
- void CycleClient(string source){
+ bool ValidClient(IntPtr h){
+  int pid;
+  return h!=IntPtr.Zero && IsWindowVisible(h) && GetWindowThreadProcessId(h,out pid)!=0 &&
+   clients.Exists(v=>v.h==h && v.pid==pid);
+ }
+ void CycleClient(string source,long wait){
   cycleTarget=IntPtr.Zero;
-  IntPtr origin=GetForegroundWindow();
-  RefreshClients(true);
-  IntPtr target=NextClient(origin);
+  IntPtr origin=GetForegroundWindow(),target=NextClient(origin);
+  if(target==origin || !ValidClient(target)){
+   SyncClients(ClientWindows());
+   target=NextClient(origin);
+  }
   int id=++cycleId;
-  Log("Cycle input #"+id+" source="+source+" clients="+clients.Count+" from="+SlotOf(origin)+" to="+SlotOf(target));
-  if(target==IntPtr.Zero||target==origin||!IsWindow(target))return;
-  cycleOrigin=origin;
-  cycleTarget=target;
-  cyclePid=clients.Find(v=>v.h==target).pid;
-  cycleRetried=false;
-  cycleStarted=uptime.ElapsedMilliseconds;
-  cycleCheckAt=cycleStarted+150;
-  bool ok=ActivateClient(target);
-  Log("Cycle request #"+id+" accepted="+ok);
+  bool request=target!=origin && ValidClient(target) && GetForegroundWindow()==origin;
+  bool ok=false;
+  if(request){
+   cycleOrigin=origin;
+   cycleTarget=target;
+   cyclePid=clients.Find(v=>v.h==target).pid;
+   cycleRetried=false;
+   cycleStarted=uptime.ElapsedMilliseconds;
+   cycleCheckAt=cycleStarted+150;
+   ok=ActivateClient(target);
+  }
+  Log("Cycle input #"+id+" source="+source+" clients="+clients.Count+" from="+SlotOf(origin)+" to="+SlotOf(target)+" waitMs="+wait+" registered="+cycleRegistered+" atMs="+lastCycleAt);
+  if(request)Log("Cycle request #"+id+" accepted="+ok);
  }
  static bool CanRetryCycle(IntPtr origin,IntPtr current,bool retried,long elapsed){
   return !retried && origin!=IntPtr.Zero && current==origin && elapsed<=500;
@@ -461,14 +526,66 @@ public partial class CEX : Form {
  missingTime.Reset();fieldSeen=true;countedByResult=false;
  }
  static void Log(string message){try{string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CUCKOO","Logs");Directory.CreateDirectory(folder);File.AppendAllText(Path.Combine(folder,"runtime.log"),DateTime.Now.ToString("s")+" "+message+Environment.NewLine);}catch{}}
- [STAThread] public static void Main(string[] args){if(CexUpdate.Apply(args))return;try{using(var mutex=new System.Threading.Mutex(false,"Local\\CEX_Overlay")){if(!mutex.WaitOne(0))return; try{MigrateSettings();CexUpdate.Cleanup(args);PreparePackage();EnableDpiAwareness();Application.EnableVisualStyles();Application.Run(new CEX());}finally{mutex.ReleaseMutex();}}}catch(Exception ex){Log(ex.ToString());MessageBox.Show(ex.Message,"CUCKOO startup error");}}
+ const string LoginKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+ const string LoginName="CUCKOO";
+ const string LoginArgument="--startup";
+ bool loginEnabled;
+ static string LoginCommand(string path){
+  string command="\""+path+"\" "+LoginArgument;
+  if(command.Length>260)throw new IOException("실행 파일 경로가 너무 깁니다.");
+  return command;
+ }
+ static bool OwnLogin(string value){
+  return value!=null && value.StartsWith("\"",StringComparison.Ordinal) &&
+   value.EndsWith(".exe\" "+LoginArgument,StringComparison.OrdinalIgnoreCase);
+ }
+ static void SetLogin(Microsoft.Win32.RegistryKey key,string path,bool enable){
+  object old=key.GetValue(LoginName);
+  if(old!=null&&!OwnLogin(old as string))throw new IOException("같은 이름의 시작 프로그램이 이미 있습니다.");
+  if(enable)key.SetValue(LoginName,LoginCommand(path),Microsoft.Win32.RegistryValueKind.String);
+  else key.DeleteValue(LoginName,false);
+  if(enable ? !String.Equals(key.GetValue(LoginName) as string,LoginCommand(path),StringComparison.OrdinalIgnoreCase):key.GetValue(LoginName)!=null)
+   throw new IOException("시작 프로그램 등록 상태를 확인할 수 없습니다.");
+ }
+ void ReadLogin(bool repair){
+  try{
+   string entry;
+   using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(LoginKey))
+    entry=key==null?null:key.GetValue(LoginName) as string;
+   loginEnabled=OwnLogin(entry);
+   if(repair && loginEnabled && !String.Equals(entry,LoginCommand(Application.ExecutablePath),StringComparison.OrdinalIgnoreCase)
+     && !File.Exists(entry.Split('"')[1]))ChangeLogin(true);
+  }catch(Exception ex){Log("Startup check: "+ex.Message);}
+ }
+ void ChangeLogin(bool enable){
+  try{
+   using(var key=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(LoginKey))
+    SetLogin(key,Application.ExecutablePath,enable);
+   loginEnabled=enable;
+  }catch(Exception ex){
+   ReadLogin(false);
+   Log("Startup setting: "+ex.Message);
+   MessageBox.Show("자동 실행 설정을 변경하지 못했습니다.\n"+ex.Message,"CUCKOO");
+  }
+ }
+ // Interactive launches retain the previous UAC prompt. Login never requests elevation.
+ static bool LaunchInteractive(string[] args){
+  if(args.Length!=0)return false;
+  using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()){
+   if(new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))return false;
+  }
+  try{Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--interactive"){UseShellExecute=true,Verb="runas"});}
+  catch(System.ComponentModel.Win32Exception ex){if(ex.NativeErrorCode!=1223)throw;}
+  return true;
+ }
+ [STAThread] public static void Main(string[] args){if(CexUpdate.Apply(args))return;try{if(LaunchInteractive(args))return;if(args.Length==1&&args[0]==LoginArgument)System.Threading.Thread.Sleep(10000);using(var mutex=new System.Threading.Mutex(false,"Local\\CEX_Overlay")){if(!mutex.WaitOne(0))return; try{MigrateSettings();CexUpdate.Cleanup(args);PreparePackage();EnableDpiAwareness();Application.EnableVisualStyles();Application.Run(new CEX());}finally{mutex.ReleaseMutex();}}}catch(Exception ex){Log(ex.ToString());MessageBox.Show(ex.Message,"CUCKOO startup error");}}
  public CEX(){Text="CUCKOO v"+CexUpdate.CurrentVersion;TopMost=true;ShowInTaskbar=false;Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ClientSize=new Size(1024,98);BackColor=Color.FromArgb(32,32,32);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
  ResizeOverlay(Width, GetScale(IntPtr.Zero));
  LoadOpacity();LoadPrefs();
  tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v"+CexUpdate.CurrentVersion;tray.Visible=true;
  tray.MouseUp+=(a,b)=>{if(b.Button==MouseButtons.Right)OpenTray();};
  tray.MouseDoubleClick+=(a,b)=>{if(b.Button==MouseButtons.Left)OpenOpacitySettings();};
- LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
+ ReadLogin(Array.IndexOf(Environment.GetCommandLineArgs(),LoginArgument)<0);LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
 
  int opacityPercent=100;
  Form opacitySettings;
@@ -654,7 +771,7 @@ public partial class CEX : Form {
  int tab=0,sort=0,scroll=0;TextBox search;System.Collections.Generic.List<string> shownPrices=new System.Collections.Generic.List<string>();System.Collections.Generic.Dictionary<Rectangle,DropItem> editHits=new System.Collections.Generic.Dictionary<Rectangle,DropItem>();bool dragging=false,closePressed=false,resetPressed=false,eyePressed=false,windowDrag=false;Point windowOffset;Timer refresh=new Timer();ToolTip resetTip=new ToolTip();int tipShown=0;
  System.Collections.Generic.Dictionary<string,string> paths=new System.Collections.Generic.Dictionary<string,string>();
  System.Collections.Generic.Dictionary<string,Image> images=new System.Collections.Generic.Dictionary<string,Image>();
- public SettingsWindow(CEX o):base(o,520,760){Text="CUCKOO 설정";Icon=o.Icon;search=new TextBox{Visible=false,Bounds=new Rectangle((int)(24*scale),(int)(150*scale),(int)(472*scale),(int)(32*scale)),Font=new Font("Malgun Gothic",14,FontStyle.Bold)};Controls.Add(search);search.TextChanged+=(a,b)=>{scroll=0;Invalidate();};try{var p=File.ReadAllText(SettingsPos()).Split(',');var loc=new Point(int.Parse(p[0]),int.Parse(p[1]));var w=Screen.FromPoint(loc).WorkingArea;Location=new Point(Math.Max(w.Left,Math.Min(loc.X,w.Right-Width)),Math.Max(w.Top,Math.Min(loc.Y,w.Bottom-Height)));}catch{}try{foreach(string l in File.ReadAllLines(Path.Combine(CEX.PackageRoot,"thumbs","index.tsv"))){var p=l.Split('\t');if(p.Length==2)paths[Norm(p[0])]=p[1];}}catch{}refresh.Interval=1000;refresh.Tick+=(a,b)=>{Invalidate();};refresh.Start();FormClosed+=(a,b)=>{try{File.WriteAllText(SettingsPos(),Location.X+","+Location.Y);}catch{}refresh.Dispose();resetTip.Dispose();foreach(var im in images.Values)im.Dispose();};}
+ public SettingsWindow(CEX o):base(o,520,786){Text="CUCKOO 설정";o.ReadLogin(false);Icon=o.Icon;search=new TextBox{Visible=false,Bounds=new Rectangle((int)(24*scale),(int)(150*scale),(int)(472*scale),(int)(32*scale)),Font=new Font("Malgun Gothic",14,FontStyle.Bold)};Controls.Add(search);search.TextChanged+=(a,b)=>{scroll=0;Invalidate();};try{var p=File.ReadAllText(SettingsPos()).Split(',');var loc=new Point(int.Parse(p[0]),int.Parse(p[1]));var w=Screen.FromPoint(loc).WorkingArea;Location=new Point(Math.Max(w.Left,Math.Min(loc.X,w.Right-Width)),Math.Max(w.Top,Math.Min(loc.Y,w.Bottom-Height)));}catch{}try{foreach(string l in File.ReadAllLines(Path.Combine(CEX.PackageRoot,"thumbs","index.tsv"))){var p=l.Split('\t');if(p.Length==2)paths[Norm(p[0])]=p[1];}}catch{}refresh.Interval=1000;refresh.Tick+=(a,b)=>{Invalidate();};refresh.Start();FormClosed+=(a,b)=>{try{File.WriteAllText(SettingsPos(),Location.X+","+Location.Y);}catch{}refresh.Dispose();resetTip.Dispose();foreach(var im in images.Values)im.Dispose();};}
  static string Norm(string n){return System.Text.RegularExpressions.Regex.Replace(n.Normalize(System.Text.NormalizationForm.FormKC),@"\s+","");}
  string SettingsPos(){return Path.Combine(Path.GetDirectoryName(owner.PrefPath()),"settings-position.txt");}
  Image Img(string name){string p;Image im;if(!paths.TryGetValue(Norm(name),out p)){foreach(string suffix in new[]{"(土)","(水)","(火)","(風)","(雷)"})if(paths.TryGetValue(Norm(name)+suffix,out p))break;if(p==null)return null;}if(images.TryGetValue(p,out im))return im;try{using(var src=Image.FromFile(Path.Combine(CEX.PackageRoot,"thumbs",p)))im=new Bitmap(src);images[p]=im;return im;}catch{return null;}}
@@ -686,9 +803,9 @@ public partial class CEX : Form {
  Txt(g,"드랍 수량 표시 방식",14,Ink,36,516,true);
  Choice(g,DropModeButton(false),"총 개수",!owner.showDropKinds);
  Choice(g,DropModeButton(true),"개수 + 종류",owner.showDropKinds);
- Section(g,562,190,"기타 설정");
- string[] other={"클라이언트 전환","클라이언트 위치 자동 복원","비활성화 시 오버레이 자동 숨기기","백칠퀘 알림","주막 임무 알림","전투 시간만 집계"};
- bool[] active={owner.cycleEnabled,owner.restoreEnabled,owner.hideInactive,owner.baekchilEnabled,owner.innAlerts,owner.battleOnly};
+ Section(g,562,216,"기타 설정");
+ string[] other={"클라이언트 전환","클라이언트 위치 자동 복원","비활성화 시 오버레이 자동 숨기기","백칠퀘 알림","주막 임무 알림","전투 시간만 집계","Windows 시작 시 자동 실행"};
+ bool[] active={owner.cycleEnabled,owner.restoreEnabled,owner.hideInactive,owner.baekchilEnabled,owner.innAlerts,owner.battleOnly,owner.loginEnabled};
  for(int i=0;i<other.Length;i++){
   var button=SettingButton(i);
   Txt(g,other[i],14,Ink,36,button.Y+2);
@@ -726,12 +843,13 @@ public partial class CEX : Form {
   owner.showDropKinds=DropModeButton(true).Contains(p);
   owner.SavePrefs();owner.Invalidate();
  }
- else if(SettingButton(0).Contains(p)){owner.cycleEnabled=!owner.cycleEnabled;owner.SaveMulti();}
+ else if(SettingButton(0).Contains(p)){owner.ResetCycle();owner.cycleEnabled=!owner.cycleEnabled;owner.SaveMulti();}
  else if(SettingButton(1).Contains(p)){owner.restoreEnabled=!owner.restoreEnabled;owner.SaveMulti();}
  else if(SettingButton(2).Contains(p)){owner.hideInactive=!owner.hideInactive;owner.SavePrefs();owner.Tick();}
  else if(SettingButton(3).Contains(p))owner.ToggleBaekchil();
  else if(SettingButton(4).Contains(p)){owner.innAlerts=!owner.innAlerts;owner.SavePrefs();}
  else if(SettingButton(5).Contains(p)){owner.SelectBattleTime(!owner.battleOnly);owner.SavePrefs();owner.Invalidate();}
+ else if(SettingButton(6).Contains(p))owner.ChangeLogin(!owner.loginEnabled);
  Invalidate();}
  protected override void OnMouseMove(MouseEventArgs e){if(dragMetric>=0){overMetric=MetricAt(Logical(e.Location));Invalidate();return;}if(windowDrag){Location=new Point(Cursor.Position.X-windowOffset.X,Cursor.Position.Y-windowOffset.Y);}else if(dragging)Slide(Logical(e.Location).X);else{Point p=Logical(e.Location);int hit=new Rectangle(420,16,40,48).Contains(p)?1:new Rectangle(376,16,40,48).Contains(p)?2:0;if(hit!=tipShown){tipShown=hit;resetTip.Hide(this);if(hit!=0)resetTip.Show(hit==1?"사냥 및 상재 기록 초기화":owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시",this,e.X,e.Y+18,1800);}Cursor=hit!=0?Cursors.Hand:Cursors.Default;}}
  protected override void OnMouseUp(MouseEventArgs e){
@@ -827,7 +945,7 @@ public partial class CEX : Form {
  protected override void OnFormClosed(FormClosedEventArgs e){if(pauseRegistered)UnregisterHotKey(Handle,902);if(cycleRegistered)UnregisterHotKey(Handle,901);StopDrop();keyTimer.Stop();timer.Stop();if(opacitySettings!=null)opacitySettings.Close();tray.Visible=false;tray.Dispose();base.OnFormClosed(e);}
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override CreateParams CreateParams { get { var cp=base.CreateParams; cp.ExStyle=(cp.ExStyle | 0x00000080 | 0x08000000 | 0x00080000 | 0x00000020) & ~0x00040000; return cp; } }
- protected override void WndProc(ref Message m){if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){CycleInput("hotkey");return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
+ protected override void WndProc(ref Message m){if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){if(((m.LParam.ToInt64()>>16)&65535)==(int)(cycleKey&Keys.KeyCode))CycleInput(true);return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RECT r);
@@ -1004,7 +1122,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.8");
+ internal static readonly Version CurrentVersion = new Version("0.7.9");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
