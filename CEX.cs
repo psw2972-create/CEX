@@ -57,7 +57,7 @@ public partial class CEX : Form {
  System.Collections.Generic.List<ClientSlot> clients=new System.Collections.Generic.List<ClientSlot>();
  System.Collections.Generic.Dictionary<string,SavedRect> positions=new System.Collections.Generic.Dictionary<string,SavedRect>();
  public class MultiPrefs {public bool Cycle{get;set;} public bool Restore{get;set;} public int Key{get;set;}}
- void LoadMulti(){try{var v=Json().Deserialize<MultiPrefs>(File.ReadAllText(DataFile("multi.json")));cycleEnabled=v.Cycle;restoreEnabled=v.Restore;cycleKey=(Keys)v.Key;}catch{}try{positions=Json().Deserialize<System.Collections.Generic.Dictionary<string,SavedRect>>(File.ReadAllText(DataFile("client_positions.json")));}catch(Exception e){Log("Position load: "+e.Message);}if(cycleKey==hotkey)cycleEnabled=false;}
+ void LoadMulti(){try{var v=Json().Deserialize<MultiPrefs>(File.ReadAllText(DataFile("multi.json")));cycleEnabled=v.Cycle;restoreEnabled=v.Restore;cycleKey=(Keys)v.Key;}catch{}try{positions=Json().Deserialize<System.Collections.Generic.Dictionary<string,SavedRect>>(File.ReadAllText(DataFile("client_positions.json")));}catch(Exception e){Log("Position load: "+e.Message);}if(positions==null)positions=new System.Collections.Generic.Dictionary<string,SavedRect>();if(cycleKey==hotkey)cycleEnabled=false;}
  void SaveMulti(){try{File.WriteAllText(DataFile("multi.json"),Json().Serialize(new MultiPrefs{Cycle=cycleEnabled,Restore=restoreEnabled,Key=(int)cycleKey}));}catch(Exception e){Log(e.Message);}}
  bool Down(int k){return (GetAsyncKeyState(k)&0x8000)!=0;}
  bool ShortcutPressed(Keys k){return Down((int)(k&Keys.KeyCode))&&Down(17)==((k&Keys.Control)!=0)&&Down(18)==((k&Keys.Alt)!=0)&&Down(16)==((k&Keys.Shift)!=0);}
@@ -266,13 +266,22 @@ public partial class CEX : Form {
  }
  void QueueRestore(ClientSlot c){SavedRect r;if(!restoreEnabled||!positions.TryGetValue(c.slot.ToString(),out r)||r==null||r.W<100||r.H<100)return;c.restoreTarget=r;c.restoreUntil=uptime.ElapsedMilliseconds+5000;}
  bool RestoreClient(ClientSlot c){var r=c.restoreTarget;if(r==null)return c.restoreFailed;if(!restoreEnabled){c.restoreTarget=null;return false;}if(IsIconic(c.h)||IsZoomed(c.h)||!IsWindowVisible(c.h))return true;RECT actual;if(!GetWindowRect(c.h,out actual)||actual.R-actual.L<100||actual.B-actual.T<100)return true;var area=Screen.FromRectangle(new Rectangle(r.X,r.Y,r.W,r.H)).WorkingArea;int w=Math.Min(actual.R-actual.L,area.Width),h=Math.Min(actual.B-actual.T,area.Height);int x=Math.Max(area.Left,Math.Min(r.X,area.Right-w)),y=Math.Max(area.Top,Math.Min(r.Y,area.Bottom-h));bool match=Math.Abs(actual.L-x)<=2&&Math.Abs(actual.T-y)<=2;if(!match){if(!SetWindowPos(c.h,IntPtr.Zero,x,y,0,0,0x0015))Log("Client position restore failed: slot "+c.slot+" error "+Marshal.GetLastWin32Error());}if(uptime.ElapsedMilliseconds>=c.restoreUntil){if(match){c.restoreTarget=null;Log("Client position restored: slot "+c.slot);}else{Log("Client position not confirmed: slot "+c.slot);c.restoreTarget=null;c.restoreFailed=true;Log("Saved position protected: slot "+c.slot);}}return true;}
- void RefreshClients(bool force){if(!force&&uptime.ElapsedMilliseconds<nextSearch)return;nextSearch=uptime.ElapsedMilliseconds+500;SyncClients(ClientWindows());if(!restoreEnabled){foreach(var c in clients){c.restoreTarget=null;c.restoreFailed=false;}return;}bool changed=false;foreach(var c in clients){if(RestoreClient(c))continue;RECT r;if(IsIconic(c.h)||IsZoomed(c.h)||!GetWindowRect(c.h,out r)||r.R-r.L<100||r.B-r.T<100)continue;SavedRect old;if(!positions.TryGetValue(c.slot.ToString(),out old)||old==null||old.X!=r.L||old.Y!=r.T||old.W!=r.R-r.L||old.H!=r.B-r.T){positions[c.slot.ToString()]=new SavedRect{X=r.L,Y=r.T,W=r.R-r.L,H=r.B-r.T};changed=true;}}if(changed||positionsDirty)try{positionsDirty=true;Directory.CreateDirectory(Path.GetDirectoryName(DataFile("client_positions.json")));File.WriteAllText(DataFile("client_positions.json"),Json().Serialize(positions));positionsDirty=false;Log("Client positions saved: "+positions.Count);}catch(Exception e){Log("Position save: "+e.Message);}}
- void PublishTarget(IntPtr h){try{if(dropFolder!=null)File.WriteAllText(Path.Combine(dropFolder,"target.txt"),h.ToInt64().ToString());}catch(Exception e){Log(e.Message);}}
+ void RefreshClients(bool force){if(!force&&uptime.ElapsedMilliseconds<nextSearch)return;SyncClients(ClientWindows());nextSearch=uptime.ElapsedMilliseconds+500;if(!restoreEnabled){foreach(var c in clients){c.restoreTarget=null;c.restoreFailed=false;}return;}bool changed=false;foreach(var c in clients){if(RestoreClient(c))continue;RECT r;if(IsIconic(c.h)||IsZoomed(c.h)||!GetWindowRect(c.h,out r)||r.R-r.L<100||r.B-r.T<100)continue;SavedRect old;if(!positions.TryGetValue(c.slot.ToString(),out old)||old==null||old.X!=r.L||old.Y!=r.T||old.W!=r.R-r.L||old.H!=r.B-r.T){positions[c.slot.ToString()]=new SavedRect{X=r.L,Y=r.T,W=r.R-r.L,H=r.B-r.T};changed=true;}}if(changed||positionsDirty)try{positionsDirty=true;Directory.CreateDirectory(Path.GetDirectoryName(DataFile("client_positions.json")));File.WriteAllText(DataFile("client_positions.json"),Json().Serialize(positions));positionsDirty=false;Log("Client positions saved: "+positions.Count);}catch(Exception e){Log("Position save: "+e.Message);}}
+ bool retryTarget;
+ void PublishTarget(IntPtr h){
+  retryTarget=false;
+  if(dropFolder==null)return;
+  try{
+   string path=Path.Combine(dropFolder,"target.txt"),tmp=path+".tmp";
+   File.WriteAllText(tmp,h.ToInt64().ToString());
+   if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+  }catch(Exception e){retryTarget=true;Log("Target sync: "+e.Message);}
+ }
  bool MeasurementPaused(){return paused||(huntStarted&&!huntTime.IsRunning);}
  string lastPausePath="",lastPauseValue="";
  void SyncDropPause(){try{if(string.IsNullOrEmpty(dropFolder))return;string p=Path.Combine(dropFolder,"pause.txt"),v=(!huntTime.IsRunning||paused)?"1":"0";if(p==lastPausePath&&v==lastPauseValue&&File.Exists(p))return;string tmp=p+".tmp";File.WriteAllText(tmp,v);if(File.Exists(p))File.Replace(tmp,p,null);else File.Move(tmp,p);lastPausePath=p;lastPauseValue=v;}catch(Exception e){Log("Pause sync: "+e.Message);}}
  void SetManualPause(bool value){paused=value;if(!value){pauseWaitForEnd=false;ResetResumeEvidence();}SyncDropPause();}
- string CaptureMode(){try{return File.ReadAllText(Path.Combine(dropFolder,"capture_mode.txt")).Trim();}catch{return "--";}}
+ string CaptureMode(){if(dropFolder==null)return "대기";try{return File.ReadAllText(Path.Combine(dropFolder,"capture_mode.txt")).Trim();}catch{return "--";}}
  bool pauseWaitForEnd=false, lastObservedClock=false, lastObservedResult=false;
  long firstResumeClock=-1, quietSince=-1, lastQuietFrame=-1;
  bool clockObscured;
@@ -337,13 +346,79 @@ public partial class CEX : Form {
  string UpdateStatePath(){return DataFile("update-session.json");}
  void RestoreUpdate(){var a=Environment.GetCommandLineArgs();if(a.Length<2||(a[1]!="--updated"&&a[1]!="--skip-update")){try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}return;}try{if(File.Exists(UpdateStatePath())){var v=Json().Deserialize<UpdateState>(File.ReadAllText(UpdateStatePath()));RestoreClocks(v);battles=v.battles;measuredBattles=v.measured;totalBattleSeconds=v.seconds;huntStarted=v.started;priorDrop=new DropState{items=v.items};SetManualPause(v.paused);if(v.running&&!v.paused){BeginHunt();idleSince=uptime.ElapsedMilliseconds;}Reprice();hourlyMinute=(long)(HuntElapsed.TotalSeconds/30);if(hourlyMinute>0)hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);File.Delete(UpdateStatePath());}if(a[1]=="--updated")tray.ShowBalloonTip(5000,"CUCKOO 업데이트 완료",Text+" / 변경사항: GitHub Releases",ToolTipIcon.Info);}catch(Exception e){Log(e.ToString());}}
  volatile bool checkingUpdate; volatile CexUpdate.Download pendingUpdate; long nextUpdateCheck;
- void StartUpdateCheck(){if(checkingUpdate||pendingUpdate!=null)return;checkingUpdate=true;nextUpdateCheck=uptime.ElapsedMilliseconds+300000;System.Threading.ThreadPool.QueueUserWorkItem(delegate{try{pendingUpdate=CexUpdate.Fetch();}finally{checkingUpdate=false;}});}
- void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{nextDropRead=0;ReadDrop();var v=new UpdateState{ticks=SessionElapsed.Ticks,combatMs=combatDuration.milliseconds,battles=battles,measured=measuredBattles,seconds=totalBattleSeconds,started=huntStarted,paused=paused,running=huntTime.IsRunning,items=CombinedDrop()};File.WriteAllText(UpdateStatePath(),Json().Serialize(v));CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
- void StartDrop(){try{
- SetDrops(new DropState());hourly=0;hourlyMinute=0;rawDrop=new DropState();lastDropJson=null;dropFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CUCKOO","sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dropFolder);SyncDropPause();
- LaunchDrop();}catch(Exception ex){Log(ex.ToString());}}
- long workerStarted; long nextWorkerRetry;
- void LaunchDrop(){try{workerStarted=uptime.ElapsedMilliseconds;nextWorkerRetry=workerStarted+5000;PublishTarget(trackedGame);string root=PackageRoot;
+ void StartUpdateCheck(){if(checkingUpdate||pendingUpdate!=null||uptime.ElapsedMilliseconds<nextUpdateCheck)return;checkingUpdate=true;nextUpdateCheck=uptime.ElapsedMilliseconds+300000;System.Threading.ThreadPool.QueueUserWorkItem(delegate{try{pendingUpdate=CexUpdate.Fetch();}finally{checkingUpdate=false;}});}
+ void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(workerStopping||finalFolder!=null||(trackedGame==IntPtr.Zero&&dropWorker!=null)||assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{if(dropFolder!=null&&!ReadSnapshot(dropFolder))return;var v=new UpdateState{ticks=SessionElapsed.Ticks,combatMs=combatDuration.milliseconds,battles=battles,measured=measuredBattles,seconds=totalBattleSeconds,started=huntStarted,paused=paused,running=huntTime.IsRunning,items=CombinedDrop()};File.WriteAllText(UpdateStatePath(),Json().Serialize(v));CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
+ const int IdleScanMs=2000, WorkerGraceMs=30000;
+ long idleSinceOcr=-1, nextWorkerRetry, workerStarted, nextCleanup;
+ volatile bool workerStopping;
+ string finalFolder; int finalAttempts;
+ static bool GraceExpired(long since,long now){return since>=0 && now-since>=WorkerGraceMs;}
+ static string TrayState(bool present,bool stopped){
+  return !present?"거상 실행 대기":stopped?"일시정지":"실행 중";
+ }
+ void SetActivity(bool present,bool minimized){
+  int interval=present?100:IdleScanMs;
+  if(timer.Interval!=interval)timer.Interval=interval;
+  if(present && !keyTimer.Enabled){
+   pauseDown=true;ResetCycle();keyTimer.Start();
+  }else if(!present && keyTimer.Enabled){
+   keyTimer.Stop();ResetCycle();
+   if(pauseRegistered)UnregisterHotKey(Handle,902);
+   if(cycleRegistered)UnregisterHotKey(Handle,901);
+   pauseRegistered=cycleRegistered=false;registeredPauseKey=registeredKey=Keys.None;
+  }
+  string tip="CUCKOO v"+CexUpdate.CurrentVersion+" · "+TrayState(present,minimized||MeasurementPaused());
+  if(tray.Text!=tip)tray.Text=tip;
+ }
+ void StartDrop(){
+  SetDrops(new DropState());hourly=0;hourlyMinute=0;rawDrop=new DropState();
+  lastDropJson=null;finalFolder=null;nextWorkerRetry=nextDropRead=0;idleSinceOcr=-1;
+ }
+ void ServiceWorker(bool present,long now){
+  if(workerStopping)return;
+  if(finalFolder!=null){
+   if(!ReadSnapshot(finalFolder)){
+    if(++finalAttempts<3)return;
+    Log("OCR final snapshot unavailable; keeping last valid totals");
+   }
+   finalFolder=null;
+  }
+  if(retryTarget)PublishTarget(trackedGame);
+  if(!present){
+   if(idleSinceOcr<0)idleSinceOcr=now;
+   if(dropWorker!=null){
+    SyncDropPause();
+    ReadDrop();
+    if(dropWorker.HasExited||GraceExpired(idleSinceOcr,now)){
+     StopAndPreserve();
+     Log("OCR standby: worker stopped");
+    }
+   }
+   return;
+  }
+  idleSinceOcr=-1;
+  if(dropWorker==null){
+   if(now>=nextWorkerRetry)LaunchDrop();
+   return;
+  }
+  SyncDropPause();ReadDrop();
+  if(now<nextWorkerRetry)return;
+  nextWorkerRetry=now+5000;
+  if(!dropWorker.HasExited && now-workerStarted<=60000)return;
+  string hb=Path.Combine(dropFolder,"heartbeat.txt");
+  if(!dropWorker.HasExited && File.Exists(hb) && DateTime.UtcNow-File.GetLastWriteTimeUtc(hb)<=TimeSpan.FromSeconds(60))return;
+  Log("OCR watchdog: "+(dropWorker.HasExited?"exit "+dropWorker.ExitCode:"heartbeat timeout"));
+  StopAndPreserve();
+ }
+ void LaunchDrop(){
+  if(trackedGame==IntPtr.Zero||workerStopping||dropWorker!=null)return;
+  try{
+   workerStarted=uptime.ElapsedMilliseconds;nextWorkerRetry=workerStarted+5000;
+   // New directory per process keeps the old event history and stop signal isolated.
+   dropFolder=Path.Combine(DataFile("sessions"),Guid.NewGuid().ToString("N"));
+   Directory.CreateDirectory(dropFolder);
+   SeedWorker(dropFolder,lastDropJson);
+   SyncDropPause();PublishTarget(trackedGame);string root=PackageRoot;
  var psi=new ProcessStartInfo(Path.Combine(root,"worker.exe"),"--live --bridge --output \""+dropFolder+"\""){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
  psi.EnvironmentVariables["PYTHONUNBUFFERED"]="1";psi.EnvironmentVariables["PYTHONIOENCODING"]="utf-8:backslashreplace";psi.StandardOutputEncoding=System.Text.Encoding.UTF8;psi.StandardErrorEncoding=System.Text.Encoding.UTF8;
  dropWorker=new Process();dropWorker.StartInfo=psi;
@@ -351,14 +426,84 @@ public partial class CEX : Form {
  dropWorker.OutputDataReceived+=(sender,e)=>{if(e.Data!=null)WorkerLog(session,e.Data);};
  dropWorker.ErrorDataReceived+=(sender,e)=>{if(e.Data!=null)WorkerLog(session,"ERROR: "+e.Data);};
  if(!dropWorker.Start())throw new IOException("Worker failed to start");
- dropWorker.BeginOutputReadLine();dropWorker.BeginErrorReadLine();workerExitLogged=false;
+ dropWorker.BeginOutputReadLine();dropWorker.BeginErrorReadLine();
  Log("OCR worker started: PID "+dropWorker.Id+" session "+session);
  }catch(Exception ex){Log(ex.ToString());StopDrop();}}
  static readonly object workerLogLock=new object();
  static void WorkerLog(string session,string message){try{lock(workerLogLock){string path=Path.Combine(session,"worker.log");if(File.Exists(path)&&new FileInfo(path).Length>5*1024*1024){File.Delete(path+".1");File.Move(path,path+".1");}File.AppendAllText(path,DateTime.Now.ToString("s")+" "+message+Environment.NewLine,System.Text.Encoding.UTF8);}}catch{}}
- bool workerExitLogged;
- void StopDrop(){if(dropWorker!=null){try{if(!dropWorker.HasExited){dropWorker.Kill();dropWorker.WaitForExit(2000);}}catch{}dropWorker.Dispose();dropWorker=null;}}
- void ReadDrop(){if(uptime.ElapsedMilliseconds<nextDropRead)return;nextDropRead=uptime.ElapsedMilliseconds+1000;try{if(dropFolder==null)return;if(uptime.ElapsedMilliseconds>=nextWorkerRetry){string hb=Path.Combine(dropFolder,"heartbeat.txt");bool stale=uptime.ElapsedMilliseconds-workerStarted>60000&&(!File.Exists(hb)||DateTime.UtcNow-File.GetLastWriteTimeUtc(hb)>TimeSpan.FromSeconds(60));if(dropWorker==null||dropWorker.HasExited||stale){Log("OCR watchdog restarting worker");StopDrop();LaunchDrop();}}if(dropWorker!=null&&dropWorker.HasExited&&!workerExitLogged){workerExitLogged=true;Log("OCR worker exited: "+dropWorker.ExitCode+" session "+dropFolder);}string p=Path.Combine(dropFolder,"live.json");if(!File.Exists(p))return;string payload=File.ReadAllText(p);if(payload==lastDropJson)return;var state=Json().Deserialize<DropState>(payload);if(state!=null){rawDrop=state;Reprice();lastDropJson=payload;}}catch(Exception e){Log("Drop read: "+e.Message);}}
+ static void SeedWorker(string folder,string payload){
+  // The Python baseline already includes rawDrop. Never add it to priorDrop a second time.
+  if(!String.IsNullOrEmpty(payload))File.WriteAllText(Path.Combine(folder,"live.json"),payload,new System.Text.UTF8Encoding(false));
+ }
+ void StopAndPreserve(){
+  finalFolder=dropFolder;finalAttempts=0;
+  StopDrop();
+ }
+ void StopDrop(){
+  Process p=dropWorker;string folder=dropFolder;
+  dropFolder=null;dropWorker=null;retryTarget=false;
+  if(p==null)return;
+  try{File.WriteAllText(Path.Combine(folder,"stop.txt"),"1");}catch(Exception ex){Log("OCR stop signal: "+ex.Message);}
+  workerStopping=true;
+  // Let the one-file worker flush records and close capture without blocking the UI.
+  System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+   try{if(!p.WaitForExit(8000)){Log("OCR stop timeout");p.Kill();p.WaitForExit(2000);}}
+   catch(Exception ex){Log("OCR stop: "+ex.Message);}
+   finally{p.Dispose();workerStopping=false;}
+  });
+ }
+ void ReadDrop(){
+  if(dropFolder==null||uptime.ElapsedMilliseconds<nextDropRead)return;
+  nextDropRead=uptime.ElapsedMilliseconds+1000;
+  ReadSnapshot(dropFolder);
+ }
+ bool ReadSnapshot(string folder){
+  try{
+   string path=Path.Combine(folder,"live.json");
+   if(!File.Exists(path))return lastDropJson==null;
+   string payload;
+   // The worker atomically replaces this path, including during a read.
+   using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+   using(var reader=new StreamReader(stream))payload=reader.ReadToEnd();
+   if(payload==lastDropJson)return true;
+   var state=Json().Deserialize<DropState>(payload);
+   if(state==null||state.items==null||Array.Exists(state.items,x=>x==null||String.IsNullOrEmpty(x.name)||x.quantity<0))
+    throw new InvalidDataException("Invalid OCR snapshot");
+   rawDrop=state;Reprice();lastDropJson=payload;return true;
+  }catch(Exception ex){Log("Drop read: "+ex.Message);return false;}
+ }
+ static readonly System.Collections.Generic.HashSet<string> sessionFiles=new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase){
+  "events.csv","live.json","live.tmp","worker.log","worker.log.1","target.txt","target.txt.tmp","heartbeat.txt","pause.txt","pause.txt.tmp",
+  "capture_mode.txt","capture_error.txt","layout.txt","layout.txt.tmp","stop.txt","summary.json"
+ };
+ static bool IsLink(FileSystemInfo item){return (item.Attributes&FileAttributes.ReparsePoint)!=0;}
+ static int CleanSessions(string root,string keep,DateTime cutoff){
+  var parent=new DirectoryInfo(root);
+  if(!parent.Exists||IsLink(parent)||parent.Parent==null||IsLink(parent.Parent))return 0;
+  int removed=0;
+  foreach(var dir in parent.GetDirectories())try{
+   Guid id;
+   if(!Guid.TryParseExact(dir.Name,"N",out id)||String.Equals(dir.FullName,keep,StringComparison.OrdinalIgnoreCase)
+      ||IsLink(dir)||dir.LastWriteTimeUtc>=cutoff||dir.GetDirectories().Length!=0)continue;
+   var files=dir.GetFiles();
+   if(!Array.Exists(files,f=>f.Name=="events.csv"||f.Name=="worker.log")||!Array.Exists(files,f=>f.Name=="target.txt"))continue;
+   if(Array.Exists(files,f=>IsLink(f)||f.IsReadOnly||!sessionFiles.Contains(f.Name)||f.LastWriteTimeUtc>=cutoff))continue;
+   foreach(var file in files)file.Delete();
+   dir.Delete(false);removed++;
+  }catch(IOException){}catch(UnauthorizedAccessException){}
+  return removed;
+ }
+ void ScheduleCleanup(long now){
+  if(now<nextCleanup)return;
+  nextCleanup=now+86400000;
+  string root=DataFile("sessions"),keep=dropFolder;
+  System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+   try{
+    int removed=CleanSessions(root,keep,DateTime.UtcNow.AddDays(-30));
+    if(removed>0)Log("Expired OCR sessions removed: "+removed);
+   }catch(Exception ex){Log("Session cleanup: "+ex.Message);}
+  });
+ }
  readonly BaekchilReminder baekchil = new BaekchilReminder(Path.GetDirectoryName(OpacityPath()));
  bool baekchilEnabled;
  long retryBaekchilAt;
@@ -622,7 +767,7 @@ public partial class CEX : Form {
  tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v"+CexUpdate.CurrentVersion;tray.Visible=true;
  tray.MouseUp+=(a,b)=>{if(b.Button==MouseButtons.Right)OpenTray();};
  tray.MouseDoubleClick+=(a,b)=>{if(b.Button==MouseButtons.Left)OpenOpacitySettings();};
- ReadLogin(Array.IndexOf(Environment.GetCommandLineArgs(),LoginArgument)<0);LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};keyTimer.Start();timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
+ ReadLogin(Array.IndexOf(Environment.GetCommandLineArgs(),LoginArgument)<0);LoadExtra();StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
 
  int opacityPercent=100;
  Form opacitySettings;
@@ -987,7 +1132,7 @@ public partial class CEX : Form {
  protected override void OnFormClosed(FormClosedEventArgs e){if(pauseRegistered)UnregisterHotKey(Handle,902);if(cycleRegistered)UnregisterHotKey(Handle,901);StopDrop();keyTimer.Stop();timer.Stop();if(opacitySettings!=null)opacitySettings.Close();tray.Visible=false;tray.Dispose();base.OnFormClosed(e);}
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override CreateParams CreateParams { get { var cp=base.CreateParams; cp.ExStyle=(cp.ExStyle | 0x00000080 | 0x08000000 | 0x00080000 | 0x00000020) & ~0x00040000; return cp; } }
- protected override void WndProc(ref Message m){if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){if(((m.LParam.ToInt64()>>16)&65535)==(int)(cycleKey&Keys.KeyCode))CycleInput(true);return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
+ protected override void WndProc(ref Message m){if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){if(trackedGame!=IntPtr.Zero&&((m.LParam.ToInt64()>>16)&65535)==(int)(cycleKey&Keys.KeyCode))CycleInput(true);return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RECT r);
@@ -1118,11 +1263,26 @@ public partial class CEX : Form {
  static bool NeedsClockInset(int clientTop,int outerTop,int areaTop,int overlayHeight){
   return Math.Max(areaTop,outerTop-overlayHeight)+overlayHeight>clientTop;
  }
- void Tick(){try{PollBaekchil();PollInn();SyncDropPause();ReadDrop();PollUpdate();long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
+ void Tick(){try{
+ PollBaekchil();PollInn();
+ IntPtr h=FindGame();
+ if(h!=trackedGame){
+  pauseWaitForEnd=false;innReader.Reset();InterruptCount();trackedGame=h;PublishTarget(h);hasValue=false;ratio=0;
+ }
+ bool present=h!=IntPtr.Zero,minimized=present&&IsIconic(h);
+ if(!present&&huntTime.IsRunning)InterruptCount();
+ SetActivity(present,minimized);
+ long now=uptime.ElapsedMilliseconds;
+ ServiceWorker(present,now);ScheduleCleanup(now);
+ PollUpdate();if(quitting||IsDisposed)return;
+ if(!present){if(Visible)Hide();return;}
+ long minute=(long)(HuntElapsed.TotalSeconds/30);if(huntTime.IsRunning&&!paused&&minute>hourlyMinute){hourlyMinute=minute;hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);}
  UpdateHunt();
  if(!overlayEnabled)Hide();
- IntPtr h=FindGame(); if(h!=trackedGame){pauseWaitForEnd=false;innReader.Reset();InterruptCount();trackedGame=h;PublishTarget(h);hasValue=false;ratio=0;} RECT r; PT pt=new PT();
- if(h==IntPtr.Zero||IsIconic(h)||!IsWindowVisible(h)||!GetClientRect(h,out r)||!ClientToScreen(h,ref pt)||r.R<=0||r.B<=0){Status("Game unavailable or minimized");Hide();if(h==IntPtr.Zero)InterruptCount();else CaptureUnavailable();Hold();return;}
+ RECT r; PT pt=new PT();
+ if(minimized||!IsWindowVisible(h)||!GetClientRect(h,out r)||!ClientToScreen(h,ref pt)||r.R<=0||r.B<=0){
+  Status("Game unavailable or minimized");Hide();CaptureUnavailable();Hold();return;
+ }
  ScanInn(h,pt,r);
  Status("Client size: "+r.R+"x"+r.B);
  RECT outer; if(!GetWindowRect(h,out outer)){Hide();CaptureUnavailable();return;}
@@ -1164,7 +1324,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.10");
+ internal static readonly Version CurrentVersion = new Version("0.7.11");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
