@@ -71,19 +71,29 @@ public partial class CEX {
   try{
    string signal=Path.Combine(dropFolder,"pause.txt");
    InterruptCount();
+   CheckTime(ShowPausedTime(),"yellow before first battle");
    ObserveBattleClock(false,true,false);ObserveGauge(true);
    for(int i=0;i<3;i++)ObserveCombatFrame(true,false);
    CheckTime(huntTime.IsRunning && pendingBattle,"start combat");
+   CheckTime(!ShowPausedTime(),"normal color in combat");
    ObserveCombatFrame(true,true);
+   CheckTime(ShowPausedTime(),"yellow immediately on result");
    ObserveBattleClock(false,true,false);ObserveGauge(true);
    CheckTime(huntTime.IsRunning && !MeasurementPaused() && File.ReadAllText(signal)=="0","field permits delayed drops");
+   CheckTime(ShowPausedTime(),"yellow on field while drops enabled");
+   SelectBattleTime(false);
+   CheckTime(!ShowPausedTime(),"normal mode stays normal on field");
+   SelectBattleTime(true);
+   CheckTime(ShowPausedTime(),"switching back restores yellow");
    TimeSpan stopped=HuntElapsed;
    for(int i=0;i<10;i++){ObserveBattleClock(false,true,false);ObserveGauge(true);}
    CheckTime(HuntElapsed==stopped,"no field time");
    ToggleMeasurement();
+   CheckTime(ShowPausedTime(),"yellow on manual pause");
    CheckTime(File.ReadAllText(signal)=="1" && HuntElapsed==stopped,"manual pause");
    ObserveCombatFrame(true,false);ObserveCombatFrame(true,false);
    CheckTime(huntTime.IsRunning && File.ReadAllText(signal)=="0","resume");
+   CheckTime(!ShowPausedTime(),"normal color on resume");
    CaptureGapForTest();
    InterruptCount();
    CheckTime(!huntTime.IsRunning && File.ReadAllText(signal)=="1","client lost");

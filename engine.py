@@ -690,6 +690,15 @@ class HanjaV3:
    if len(eligible)==1:result[original]=eligible[0]['name']
   return result
 
+EQUIPMENT_CATEGORIES=frozenset(('무기','방어구','장신구'))
+
+def equipment_rows(rows):
+ return bool(rows) and all(r.get("category") in EQUIPMENT_CATEGORIES for r in rows)
+
+def pickup_quantity(rows,qty):
+ # Only normalize one pickup, never a session total or an ambiguous mixed match.
+ return 1 if qty>1 and equipment_rows(rows) else qty
+
 def retry_pickup(reader,im,names,families):
  # Independent preprocessing, never invent quantity or elemental suffix.
  enlarged=cv2.resize(im,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC)
@@ -699,7 +708,7 @@ def retry_pickup(reader,im,names,families):
   parsed=messages(reader.read(v))
   if len(parsed)!=1:continue
   raw,qty,verb=parsed[0];rows,kind=resolve(raw,names,families)
-  if verb=='획득' and kind=='exact' and len(rows)==1:votes.add((rows[0]['name'],qty))
+  if verb=='획득' and kind=='exact' and len(rows)==1:votes.add((rows[0]['name'],pickup_quantity(rows,qty)))
  return votes
 
 def row_signature(im):
@@ -806,7 +815,7 @@ def main():
       for raw,qty,verb in parsed:
        rows,kind=resolve(raw,names,families);name=rows[0]['name'] if rows and kind!='attribute' else raw
        if kind=='excluded_notice':name=re.sub(r'\(?(?:거래[불물]가|어래불가)(?:\)|키|기)?$', '', norm(raw))+'(거래불가)'
-       current.append((name,qty,kind,verb,value(rows),y,rows,raw,restored.get(norm(raw))))
+       current.append((name,pickup_quantity(rows,qty),kind,verb,value(rows),y,rows,raw,restored.get(norm(raw)),qty))
      if starting_paused and complete and not diagnostics:
       paused_crop=crop.copy();paused_current=list(current)
      else:paused_crop=None;paused_current=None
@@ -864,13 +873,20 @@ def main():
       records[next_id]=[round(v['last'],2),name,qty,status,subtotal,next_id,'',0.,0.,round(t,2),name,'frame_recovered'];records_revision+=1
       if subtotal:total+=subtotal;counts[name]+=qty
      visual=visual[-80:]
+    # A corrupt equipment quantity may reappear after normal tracking expires.
+    recent_equipment=[q for q in tracks if q.get('equipment') and 2.5<t-q['last']<=5]
     tracks=[q for q in tracks if t-q['last']<=2.5]
     live_icon_ids={q['id'] for q in icons}
     if deferred and not any(icon['id'] in live_icon_ids and not icon['claimed'] for _,candidates in deferred for icon,_ in candidates):deferred.clear()
     elif len(deferred)>=64:settle_deferred(deferred,icons,T,M)
     used=set()
-    for name,qty,kind,verb,price,y,rows,raw,hanja_name in current:
+    for name,qty,kind,verb,price,y,rows,raw,hanja_name,ocr_qty in current:
      candidates=[q for q in tracks if q['id'] not in used and (q['name']==name or ((kind=='attribute' or q.get('kind')=='attribute') and family_key_for(q['name'])==family_key_for(name))) and q['qty']==qty]
+     if not candidates and ocr_qty!=qty and kind=='exact':
+      # Prefer an active track. Only extend a matching row for impossible quantities.
+      stale=next((q for q in recent_equipment if q['name']==name and abs(q['y']-y)<=5),None)
+      if stale is not None:
+       recent_equipment.remove(stale);tracks.append(stale);candidates=[stale]
      if not candidates and rows:
       ids={str(r['id']) for r in rows}
       candidates=[q for q in tracks if q['id'] not in used and q.get('status')=='review' and q['qty']==qty and abs(q['y']-y)<=5 and ids.intersection(q.get('candidate_ids',[]))]
@@ -882,6 +898,7 @@ def main():
      else:
       next_id+=1;used.add(next_id)
       q=dict(id=next_id,name=name,qty=qty,y=y,last=t,first=t);tracks.append(q)
+     q['equipment']=kind=='exact' and equipment_rows(rows)
      q['checked']=t;q['kind']=kind;q['candidate_ids']=[str(r['id']) for r in rows]
      family_key=family_key_for(raw) if kind=='attribute' else None
      sage=kind=='attribute' and bool(rows) and all(family_key_for(r['name'])=='현자의원석' for r in rows)
@@ -924,6 +941,7 @@ def main():
       elif kind=='fuzzy' and any(str(r['id']) in {str(v['id']) for v in rows} for r in group):
        eligible=[r for r in group if str(r['id']) in {str(v['id']) for v in rows}]
        name=eligible[0]['name'];price=value(group)
+       qty=pickup_quantity(eligible[:1],qty)
        if price:status='trial_counted'
      if same_price and verb=='획득':
       price=value(rows);status='trial_counted'
@@ -990,7 +1008,8 @@ def main():
      record=[round(q['first'],2),name,qty,status,subtotal,q['id'],icon_id,round(best,3),round(margin,3),round(t,2),raw,kind]
      if old is None or status!='review' or best>old[7] or (sage and old[1]!='현자의원석 (미확정)'):records[q['id']]=record;records_revision+=1
      if status=='review':snapshot(f'review_{q["id"]}',crop[max(0,y-3):min(crop.shape[0],y+24)])
-     print(t,name,status,flush=True)
+     print(t,name,status,'ocr_qty='+str(ocr_qty),'qty='+str(qty),flush=True)
+    tracks.extend(recent_equipment)
     if diagnostics:
      for icon in icons:
       if icon['claimed']:pending.pop(icon['id'],None);finished.add(icon['id'])
@@ -998,7 +1017,9 @@ def main():
       if t-at>=10:
        snapshot(f'unclaimed_{iid}_{at:.2f}_icon',art);snapshot(f'unclaimed_{iid}_{at:.2f}_screen',screen);pending.pop(iid,None);finished.add(iid)
      finished.intersection_update(live_icon_ids)
+    before_archive=len(records)
     archive_records(records,{q['id'] for q in tracks},t,archived_sums,archived_quantities,ew)
+    if len(records)!=before_archive:e.flush()
     if a.bridge:
      if aggregate_revision!=records_revision:
       sums=archived_sums.copy();quantities=archived_quantities.copy()

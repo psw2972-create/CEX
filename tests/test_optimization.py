@@ -20,6 +20,57 @@ engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 
 class OptimizationTests(unittest.TestCase):
+    def test_equipment_quantity(self):
+        for category in ('무기','방어구','장신구'):
+            self.assertEqual(engine.pickup_quantity([dict(category=category)],41),1)
+        for rows in ([],[{}],[dict(category='재료')],[dict(category='무기'),dict(category='재료')]):
+            self.assertEqual(engine.pickup_quantity(rows,41),41)
+        names=engine.NameIndex()
+        names['비영신검'].append(dict(name='비영신검',category='무기',id='1455'))
+        reader=types.SimpleNamespace(read=lambda im:'[비영신검]41개를 획득')
+        self.assertEqual(engine.retry_pickup(reader,np.zeros((16,128),np.uint8),names,{}),{('비영신검',1)})
+
+    def test_equipment_replay(self):
+        import contextlib,json,tempfile
+        names=engine.NameIndex()
+        names.db_rows=[]
+        for i,(name,category) in enumerate([('비영신검','무기'),('화살촉','재료')]):
+            row=dict(name=name,id=str(i),category=category,profit_price=100,include_profit=True)
+            names.db_rows.append(row)
+            names[name].append(row)
+        frame=np.zeros((768,1024,3),np.uint8)
+        # 3.2 s later: bad OCR on same row, then a second visible pickup.
+        schedule={2:[(12,'비영신검',1)],50:[(12,'비영신검',41)],51:[(12,'비영신검',1),(32,'비영신검',1)],52:[(12,'화살촉',41)],100:[(12,'비영신검',1)]}
+        class Capture:
+            n=0
+            def get(self,k):return 15
+            def grab(self):self.n+=1;return self.n<=101
+            def retrieve(self):return True,frame
+            def release(self):pass
+        cap=Capture()
+        def lines(*args,**kwargs):
+            for y,name,q in schedule.get(cap.n,[]):
+                yield y,np.zeros((16,128),np.uint8),None
+        def recognize(*args,**kwargs):
+            y,name,q=next(current[0])
+            return '[%s]%d개를 획득'%(name,q),None
+        current=[None]
+        def observed(*args,**kwargs):
+            current[0]=iter(schedule.get(cap.n,[]))
+            return lines()
+        with tempfile.TemporaryDirectory() as path,contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(sys,'argv',['engine.py','test','--output',path]))
+            stack.enter_context(patch.object(engine.cv2,'VideoCapture',return_value=cap))
+            stack.enter_context(patch.multiple(engine,database=lambda:names,load=lambda rows:([],[],[]),
+                Reader=lambda:types.SimpleNamespace(calls=0,hits=0,numeric_hits=0,seconds=0),
+                HanjaV3=lambda:types.SimpleNamespace(recover=lambda *a:{}),
+                IconTracker=lambda:types.SimpleNamespace(observe=lambda *a:[]),
+                lines=observed,recognize_row=recognize))
+            with contextlib.redirect_stdout(io.StringIO()):engine.main()
+            result=json.loads((pathlib.Path(path)/'summary.json').read_text(encoding='utf-8'))
+            self.assertEqual(result['counts'],{'비영신검':3,'화살촉':41})
+            self.assertEqual(result['trial_total'],4400)
+
     def test_capture_cropped_pixels(self):
         rng=np.random.default_rng(39)
         for w,h in [(1024,768),(1280,960),(1440,1080),(1536,1152),(1920,1080),(1920,1440),(800,600)]:

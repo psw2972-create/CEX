@@ -47,22 +47,27 @@ public partial class CEX {
   ClientCheck(!CanRetryCycle(origin,new IntPtr(3),false,160),"respect focus change");
   ClientCheck(!CanRetryCycle(origin,origin,false,1000),"no stale retry");
   var found=new List<Tuple<DateTime,int,IntPtr>>();
-  ClientCheck(o.NextClient(IntPtr.Zero)==IntPtr.Zero,"empty");
+  ClientCheck(o.MainActivationTarget(IntPtr.Zero)==IntPtr.Zero,"empty");
   for(int n=1;n<=6;n++){
    found.Add(Tuple.Create(DateTime.MinValue,n,new IntPtr(n)));
    o.SyncClients(found);
-   ClientCheck(o.NextClient(IntPtr.Zero)==new IntPtr(1),"from desktop");
-   for(int i=1;i<=n;i++)ClientCheck(o.NextClient(new IntPtr(i))==new IntPtr(i%n+1),"cycle "+n);
+   ClientCheck(o.MainActivationTarget(IntPtr.Zero)==new IntPtr(1),"from desktop");
+   for(int i=1;i<=n;i++)ClientCheck(o.MainActivationTarget(new IntPtr(i))==(i==1?IntPtr.Zero:new IntPtr(1)),"main only "+n);
   }
   ClientCheck(o.clients[5].restoreTarget==o.positions["6"],"slot 6 restore");
   found.Reverse();o.SyncClients(found);
-  ClientCheck(o.NextClient(new IntPtr(5))==new IntPtr(6),"z order stable");
+  ClientCheck(o.MainActivationTarget(new IntPtr(5))==new IntPtr(1),"z order stable");
   found.RemoveAll(f=>f.Item2==3);o.SyncClients(found);
-  ClientCheck(o.NextClient(new IntPtr(2))==new IntPtr(4),"closed");
+  ClientCheck(o.MainActivationTarget(new IntPtr(2))==new IntPtr(1),"auxiliary closed");
   found.Add(Tuple.Create(DateTime.MinValue,2,new IntPtr(7)));o.SyncClients(found);
-  ClientCheck(o.NextClient(new IntPtr(2))==new IntPtr(7),"reuse slot by handle");
+  ClientCheck(o.SlotOf(new IntPtr(7))==3,"reuse auxiliary slot");
   found.Add(Tuple.Create(DateTime.MinValue,9,new IntPtr(9)));o.SyncClients(found);
-  ClientCheck(o.clients.Count==6 && o.NextClient(new IntPtr(6))==new IntPtr(1),"six slots");
+  ClientCheck(o.clients.Count==6 && o.MainActivationTarget(new IntPtr(6))==new IntPtr(1),"six slots");
+  found.RemoveAll(f=>f.Item2==1||f.Item2==9);o.SyncClients(found);
+  ClientCheck(o.MainActivationTarget(new IntPtr(2))==IntPtr.Zero,"no fallback to auxiliary");
+  ClientCheck(o.MainActivationTarget(IntPtr.Zero)==IntPtr.Zero,"desktop without main");
+  found.Add(Tuple.Create(DateTime.MinValue,10,new IntPtr(10)));o.SyncClients(found);
+  ClientCheck(o.MainActivationTarget(new IntPtr(2))==new IntPtr(10),"new main slot");
   if(Environment.OSVersion.Platform==PlatformID.Win32NT){
    var forms=new List<Form>();
    try{
@@ -80,9 +85,12 @@ public partial class CEX {
     o.SyncClients(actual);
     ClientCheck(o.clients.Count==6,"six enumerated");
     var seen=new HashSet<IntPtr>();
-    IntPtr h=IntPtr.Zero;
-    for(int i=0;i<6;i++){h=o.NextClient(h);ClientCheck(seen.Add(h),"distinct handles");}
-    ClientCheck(o.NextClient(h)==o.clients[0].h,"wrap");
+    foreach(var c in o.clients){
+     ClientCheck(seen.Add(c.h),"distinct handles");
+     ClientCheck(o.MainActivationTarget(c.h)==(c.slot==1?IntPtr.Zero:o.MainClientHandle()),"only main");
+    }
+    ClientCheck(o.ValidClient(o.MainClientHandle()),"valid main");
+    ClientCheck(!o.ValidClient(o.clients[1].h),"reject auxiliary");
    }finally{foreach(var f in forms)f.Dispose();}
   }
   Console.WriteLine("Client cycle checks passed: "+clientChecks);

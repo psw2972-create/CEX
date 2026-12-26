@@ -5,6 +5,12 @@ internal static class LoginTests {
 }
 public partial class CEX {
  internal static void CheckLogin(){
+  if(ElevationArguments(new string[0])!="--interactive")throw new Exception("manual UAC");
+  if(ElevationArguments(new[]{"--startup"})!="--startup --elevated")throw new Exception("login UAC");
+  string[] child={"--startup","--elevated"};
+  if(IsLoginLaunch(child)||ElevationArguments(child)!=null)throw new Exception("no repeat delay or UAC");
+  foreach(string arg in new[]{"--updated","--skip-update","--apply","--interactive"})
+   if(ElevationArguments(new[]{arg})!=null)throw new Exception("unexpected elevation "+arg);
   string path=@"C:\쿠쿠 테스트\CUCKOO.exe";
   if(OwnLogin(null)||OwnLogin("other")||!OwnLogin(LoginCommand(path)))throw new Exception("startup default/command");
   if(LoginCommand(path)!="\""+path+"\" --startup")throw new Exception("quoted command");
