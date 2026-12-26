@@ -1,5 +1,5 @@
 {
-  "version": "0.7.10",
-  "force_rollback": "false",
-  "sha256": "5828733bc0d2468187569f72f1e134e7419db60f84d0a2f17a6483942f372a8c"
+  "version": "0.7.11",
+  "sha256": "f9ef4527b4fcb834283f6c75650d41dc2ca601b0429a0e979f489cf4980975f5",
+  "force_rollback": "false"
 }
