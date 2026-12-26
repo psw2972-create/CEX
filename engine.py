@@ -483,6 +483,16 @@ class LiveCapture:
   self.control=capture.start_free_threaded()
   self.capture_hwnd=hwnd;self.publish_mode()
   print("Capture started: WGC HWND",hwnd,flush=True)
+ def suspend(self):
+  # No capture callbacks or retained frame while minimized or waiting to reconnect.
+  if self.control is not None:
+   self.capture_generation+=1
+   try:self.control.stop()
+   except Exception:pass
+  self.control=self.capture=self.capture_hwnd=self.latest=self.crop_spec=None
+  self.skipped+=1
+  self.next=time.perf_counter()+.25
+  return False,None
  def grab(self):
   now=time.perf_counter()
   if self.next>now:time.sleep(self.next-now)
@@ -494,9 +504,9 @@ class LiveCapture:
   if self.target is not None:
    try:hwnd=int(self.target.read_text(encoding="utf-8-sig").strip())
    except (OSError,ValueError):hwnd=0
-   if not hwnd:self.skipped+=1;return False,None
+   if not hwnd:return self.suspend()
   else:hwnd=u.GetForegroundWindow()
-  if not u.IsWindow(hwnd) or u.IsIconic(hwnd):self.skipped+=1;return False,None
+  if not u.IsWindow(hwnd) or u.IsIconic(hwnd):return self.suspend()
   if self.mode=="mss" and self.prefer_wgc and time.monotonic()>=self.retry_at:
    self.mode="wgc";self.capture_hwnd=None;self.capture_error=False
   if self.mode=="mss" and hwnd!=u.GetForegroundWindow():self.skipped+=1;return False,None
@@ -735,6 +745,8 @@ def main():
  cv2.setNumThreads(1)
  p=argparse.ArgumentParser();p.add_argument('video',nargs='?');p.add_argument('--live',action='store_true');p.add_argument('--output',default='results_v19');p.add_argument('--limit',type=float,default=0);p.add_argument('--no-ocr',action='store_true');p.add_argument('--bridge',action='store_true');a=p.parse_args()
  out=pathlib.Path(a.output);out.mkdir(exist_ok=True,parents=True)
+ stop_file=out/'stop.txt' if a.live and a.bridge else None
+ if stop_file and stop_file.exists():return
  diagnostics=not a.live or os.environ.get('CEX_DIAGNOSTICS','0')=='1'
  legacy_sage_color=os.environ.get('CEX_LEGACY_SAGE_COLOR','0')=='1'
  started=time.perf_counter();reader=None if a.no_ocr else Reader();names=database();families=element_families(names);T,M,G=load(names.db_rows);tracker=IconTracker();hanja=HanjaV3();tracks=[];next_id=0
@@ -777,6 +789,7 @@ def main():
   w=csv.writer(f);w.writerow(['seconds','y','text']);ew=csv.writer(e);ew.writerow(['seconds','name','quantity','status','subtotal','row_id','icon_id','icon_score','icon_margin','last_verification_seconds','raw_name','resolution_kind']);f.flush();e.flush();print("OCR scan loop ready",flush=True)
   try:
    while cap.grab():
+    if stop_file and stop_file.exists():break
     n+=1
     if a.bridge and time.monotonic()-last_heartbeat>=1:(out/"heartbeat.txt").touch();last_heartbeat=time.monotonic()
     t=cap.elapsed if a.live else n/fps

@@ -20,6 +20,36 @@ engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 
 class OptimizationTests(unittest.TestCase):
+    def test_worker_stopped_before_loading_models(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as path:
+            (pathlib.Path(path)/'stop.txt').write_text('1')
+            with patch.object(sys,'argv',['engine.py','--bridge','--live','--output',path]), patch.object(engine,'Reader') as reader:
+                engine.main()
+                reader.assert_not_called()
+
+    def test_capture_suspended_without_main_or_when_minimized(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as path:
+            obj=engine.LiveCapture.__new__(engine.LiveCapture)
+            obj.target=pathlib.Path(path)/'target.txt'
+            obj.u=types.SimpleNamespace(IsWindow=lambda h:True,IsIconic=lambda h:True)
+            obj.ct=obj.wt=None
+            obj.skipped=0
+            obj.capture_generation=1
+            stopped=[]
+            for h in ('0','77'):
+                obj.target.write_text(h)
+                obj.control=types.SimpleNamespace(stop=lambda:stopped.append(True))
+                obj.latest=object()
+                self.assertEqual(obj.retrieve(),(False,None))
+                self.assertIsNone(obj.latest)
+                self.assertIsNone(obj.capture_hwnd)
+                self.assertIsNone(obj.control)
+                self.assertEqual(obj.retrieve(),(False,None))
+            self.assertEqual(len(stopped),2)
+            self.assertEqual(obj.capture_generation,3)
+
     def test_equipment_quantity(self):
         for category in ('무기','방어구','장신구'):
             self.assertEqual(engine.pickup_quantity([dict(category=category)],41),1)
