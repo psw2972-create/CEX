@@ -67,7 +67,7 @@ public partial class CEX {
   VerifyHistory(h.dropTotal==120&&h.ReadHistory(path+".bak")!=null&&h.ReadHistory(path)!=null,"backup recovery");
   File.WriteAllText(transfer,"{\"ticks\":1200000000,\"seconds\":30,\"battles\":9,\"started\":true,\"items\":[]}");
   h=HistoryInstance();h.RecoverHistory(path,transfer,true);
-  VerifyHistory(h.battles==9&&h.combatDuration.milliseconds==30000&&!File.Exists(transfer),"legacy update handoff");
+  VerifyHistory(h.battles==9&&h.CaptureHistory().combatMs==30000&&!File.Exists(transfer),"legacy update handoff");
   File.Copy(path,transfer);File.Copy(path,path+".tmp");
   VerifyHistory(h.ClearHistory(path,transfer)&&!File.Exists(path+".tmp"),"manual clear");
   h=HistoryInstance();h.RecoverHistory(path,transfer,true);
