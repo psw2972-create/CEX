@@ -39,7 +39,7 @@ public partial class CEX : Form {
 
  Process dropWorker; string dropFolder; long dropTotal; long nextDropRead; string lastDropJson; long hourly, hourlyMinute;
  public class DropItem {public string name{get;set;} public int quantity{get;set;} public long subtotal{get;set;}}
- public class DropState {public long total{get;set;} public DropItem[] items{get;set;}}
+ public class DropState {public object[][] visible{get;set;}public long total{get;set;} public DropItem[] items{get;set;}}
  DropState dropState=new DropState(), rawDrop=new DropState();
  bool paused=false; Keys hotkey=Keys.F4; bool assigning=false;
  System.Collections.Generic.Dictionary<string,long> prices=new System.Collections.Generic.Dictionary<string,long>(), catalog=new System.Collections.Generic.Dictionary<string,long>();
@@ -286,7 +286,7 @@ public partial class CEX : Form {
  long firstResumeClock=-1, quietSince=-1, lastQuietFrame=-1;
  bool clockObscured;
  void ResetResumeEvidence(){firstResumeClock=quietSince=lastQuietFrame=-1;}
- void TogglePause(){if(assigning)return;ToggleMeasurement();Invalidate();if(opacitySettings!=null)opacitySettings.Invalidate();}
+ void TogglePause(){if(assigning)return;ToggleMeasurement();Checkpoint();Invalidate();if(opacitySettings!=null)opacitySettings.Invalidate();}
  void ToggleMeasurement(){if(paused||!huntTime.IsRunning){SetManualPause(false);InterruptCount();BeginHunt();idleSince=uptime.ElapsedMilliseconds;}else{pauseWaitForEnd=!lastObservedResult&&(battleStart>=0||pendingBattle||lastObservedClock);SetManualPause(true);InterruptCount();}}
  bool TryPrice(string name,out long v){return prices.TryGetValue(name,out v);}
  void SavePrices(){string path=DataFile("custom_prices.json"),tmp=path+".tmp";File.WriteAllText(tmp,Json().Serialize(prices));if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);}
@@ -342,12 +342,120 @@ public partial class CEX : Form {
   huntTime.Reset();restoredTicks=0;combatDuration=new CombatDuration();
  }
  DropItem[] CombinedDrop(){var d=new System.Collections.Generic.Dictionary<string,DropItem>();foreach(var state in new[]{priorDrop,rawDrop})foreach(var r in state.items??new DropItem[0]){DropItem x;if(!d.TryGetValue(r.name,out x)){x=new DropItem{name=r.name};d.Add(r.name,x);}x.quantity+=r.quantity;x.subtotal+=r.subtotal;}return new System.Collections.Generic.List<DropItem>(d.Values).ToArray();}
- public class UpdateState{public long? combatMs{get;set;}public long ticks{get;set;}public int battles{get;set;}public int measured{get;set;}public double seconds{get;set;}public bool started{get;set;}public bool paused{get;set;}public bool running{get;set;}public DropItem[] items{get;set;}}
+ public class UpdateState {public object[][] visible{get;set;}public long? combatMs{get;set;}public long ticks{get;set;}public int battles{get;set;}public int measured{get;set;}public double seconds{get;set;}public bool started{get;set;}public bool paused{get;set;}public bool running{get;set;}public DropItem[] items{get;set;}}
  string UpdateStatePath(){return DataFile("update-session.json");}
- void RestoreUpdate(){var a=Environment.GetCommandLineArgs();if(a.Length<2||(a[1]!="--updated"&&a[1]!="--skip-update")){try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}return;}try{if(File.Exists(UpdateStatePath())){var v=Json().Deserialize<UpdateState>(File.ReadAllText(UpdateStatePath()));RestoreClocks(v);battles=v.battles;measuredBattles=v.measured;totalBattleSeconds=v.seconds;huntStarted=v.started;priorDrop=new DropState{items=v.items};SetManualPause(v.paused);if(v.running&&!v.paused){BeginHunt();idleSince=uptime.ElapsedMilliseconds;}Reprice();hourlyMinute=(long)(HuntElapsed.TotalSeconds/30);if(hourlyMinute>0)hourly=(long)(dropTotal*3600.0/HuntElapsed.TotalSeconds);File.Delete(UpdateStatePath());}if(a[1]=="--updated")tray.ShowBalloonTip(5000,"CUCKOO 업데이트 완료",Text+" / 변경사항: GitHub Releases",ToolTipIcon.Info);}catch(Exception e){Log(e.ToString());}}
+ string HistoryPath(){return DataFile("hunt-history.json");}
+ bool deleteOnExit,userExit,historyError;
+ DropState savedRaw;
+ UpdateState savedHistory;
+ long retrySave;
+ UpdateState CaptureHistory(){
+  return new UpdateState{ticks=SessionElapsed.Ticks,combatMs=combatDuration.milliseconds,battles=battles,
+   measured=measuredBattles,seconds=totalBattleSeconds,started=huntStarted,paused=paused,
+   running=huntTime.IsRunning,items=CombinedDrop(),visible=rawDrop.visible};
+ }
+ static void WriteAtomic(string path,string content,string backup){
+  Directory.CreateDirectory(Path.GetDirectoryName(path));
+  string tmp=path+".tmp";
+  File.WriteAllText(tmp,content,new System.Text.UTF8Encoding(false));
+  if(File.Exists(path))File.Replace(tmp,path,backup,true);else File.Move(tmp,path);
+ }
+ UpdateState ReadHistory(string path){
+  if(!File.Exists(path))return null;
+  try{
+   var v=Json().Deserialize<UpdateState>(File.ReadAllText(path));
+   if(v==null||v.items==null||v.battles<0||v.measured<0||v.ticks<0||v.ticks>TimeSpan.MaxValue.Ticks/2||
+      v.combatMs<0||v.combatMs>TimeSpan.MaxValue.TotalMilliseconds/2||v.seconds<0||Double.IsNaN(v.seconds)||
+      v.seconds>TimeSpan.MaxValue.TotalSeconds/2||Array.Exists(v.items,r=>r==null||String.IsNullOrEmpty(r.name)||r.quantity<0))
+    throw new InvalidDataException("Invalid hunt history");
+   if(v.visible!=null&&Array.Exists(v.visible,row=>row==null||row.Length!=2||!(row[0] is string)||!(row[1] is int)))v.visible=null;
+   return v;
+  }catch(Exception e){Log("Hunt history read: "+e.Message);return null;}
+ }
+ void ApplyHistory(UpdateState v){
+  // Restore measured durations only. Wait for a real battle before starting the clock.
+  ResetClocks();RestoreClocks(v);battles=v.battles;measuredBattles=v.measured;
+  totalBattleSeconds=v.seconds;huntStarted=v.started;SetManualPause(v.paused);
+  priorDrop=new DropState{items=v.items};
+  // The new worker starts at zero. Keep visible rows only for duplicate suppression.
+  rawDrop=new DropState{items=new DropItem[0],visible=v.visible};
+  lastDropJson=v.visible==null?null:Json().Serialize(rawDrop);
+  Reprice();SelectBattleTime(battleOnly);
+ }
+ bool HistoryChanged(){
+  if(!huntStarted&&battles==0&&(priorDrop.items==null||priorDrop.items.Length==0)&&
+     (rawDrop.items==null||rawDrop.items.Length==0))return false;
+  var v=savedHistory;
+  return v==null||savedRaw!=rawDrop||v.paused!=paused||v.running!=huntTime.IsRunning||
+   v.battles!=battles||v.measured!=measuredBattles||v.started!=huntStarted||
+   SessionElapsed.Ticks-v.ticks>=5*TimeSpan.TicksPerSecond||
+   (!huntTime.IsRunning&&(SessionElapsed.Ticks!=v.ticks||combatDuration.milliseconds!=v.combatMs));
+ }
+ bool SaveHistory(string path){
+  try{
+   var v=CaptureHistory();
+   WriteAtomic(path,Json().Serialize(v),path+".bak");
+   savedHistory=v;savedRaw=rawDrop;retrySave=0;historyError=false;return true;
+  }catch(Exception e){
+   retrySave=uptime.ElapsedMilliseconds+5000;
+   if(!historyError){
+    historyError=true;Log("Hunt history save: "+e.Message);
+    if(tray!=null)tray.ShowBalloonTip(5000,"CUCKOO","사냥 기록을 저장할 수 없습니다. 저장 공간과 권한을 확인해 주세요.",ToolTipIcon.Warning);
+   }
+   return false;
+  }
+ }
+ void Checkpoint(){
+  if(uptime.ElapsedMilliseconds>=retrySave&&HistoryChanged())SaveHistory(HistoryPath());
+ }
+ void RecoverHistory(string path,string transfer,bool updating){
+  var handoff=updating?ReadHistory(transfer):null;
+  var primary=ReadHistory(path);
+  var v=handoff??primary??ReadHistory(path+".bak");
+  if(v==null&&!updating)v=ReadHistory(transfer);
+  if(v==null)return;
+  ApplyHistory(v);
+  if(primary==null||handoff!=null){
+   // Never rotate a corrupt primary over the last usable backup.
+   if(primary==null)File.Delete(path);
+   if(!SaveHistory(path))return;
+  }else{savedHistory=v;savedRaw=rawDrop;}
+  File.Delete(transfer);
+ }
+ void RestoreUpdate(){
+  var a=Environment.GetCommandLineArgs();
+  bool updated=a.Length>1&&a[1]=="--updated";
+  try{
+   RecoverHistory(HistoryPath(),UpdateStatePath(),updated||(a.Length>1&&a[1]=="--skip-update"));
+   if(updated)tray.ShowBalloonTip(5000,"CUCKOO 업데이트 완료",Text+" / 변경사항: GitHub Releases",ToolTipIcon.Info);
+  }catch(Exception e){Log(e.ToString());}
+ }
+ bool ClearHistory(string path,string transfer){
+  try{
+   foreach(string file in new[]{transfer+".tmp",transfer,path+".tmp",path+".bak",path})File.Delete(file);
+   savedHistory=null;savedRaw=null;retrySave=0;historyError=false;return true;
+  }catch(Exception e){Log("Hunt history reset: "+e.Message);return false;}
+ }
+ bool ClearOnClose(){return userExit&&deleteOnExit;}
+ void FinishHistory(){
+  huntTime.Stop();
+  if(ClearOnClose()){
+   if(ClearHistory(HistoryPath(),UpdateStatePath()))return;
+   MessageBox.Show("사냥 기록을 삭제하지 못했습니다. 다음 실행 때 기록이 남아 있을 수 있습니다.","CUCKOO");
+  }
+  string folder=dropFolder??finalFolder;
+  if(dropWorker!=null){
+   try{
+    File.WriteAllText(Path.Combine(folder,"stop.txt"),"1");
+    dropWorker.WaitForExit(800);
+   }catch(Exception e){Log("Final OCR snapshot: "+e.Message);}
+  }
+  if(folder!=null)ReadSnapshot(folder);
+  if(HistoryChanged())SaveHistory(HistoryPath());
+ }
  volatile bool checkingUpdate; volatile CexUpdate.Download pendingUpdate; long nextUpdateCheck;
  void StartUpdateCheck(){if(checkingUpdate||pendingUpdate!=null||uptime.ElapsedMilliseconds<nextUpdateCheck)return;checkingUpdate=true;nextUpdateCheck=uptime.ElapsedMilliseconds+300000;System.Threading.ThreadPool.QueueUserWorkItem(delegate{try{pendingUpdate=CexUpdate.Fetch();}finally{checkingUpdate=false;}});}
- void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(workerStopping||finalFolder!=null||(trackedGame==IntPtr.Zero&&dropWorker!=null)||assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{if(dropFolder!=null&&!ReadSnapshot(dropFolder))return;var v=new UpdateState{ticks=SessionElapsed.Ticks,combatMs=combatDuration.milliseconds,battles=battles,measured=measuredBattles,seconds=totalBattleSeconds,started=huntStarted,paused=paused,running=huntTime.IsRunning,items=CombinedDrop()};File.WriteAllText(UpdateStatePath(),Json().Serialize(v));CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
+ void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(workerStopping||finalFolder!=null||(trackedGame==IntPtr.Zero&&dropWorker!=null)||assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{if(dropFolder!=null&&!ReadSnapshot(dropFolder))return;WriteAtomic(UpdateStatePath(),Json().Serialize(CaptureHistory()),null);CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
  const int IdleScanMs=2000, WorkerGraceMs=30000;
  long idleSinceOcr=-1, nextWorkerRetry, workerStarted, nextCleanup;
  volatile bool workerStopping;
@@ -888,12 +996,23 @@ public partial class CEX : Form {
   if(p.Length>8)innAlerts=p[8]!="0";
   showDropKinds=p.Length>=10 && p[9]=="1";
   battleOnly=p.Length>10 && p[10]=="1";
+  deleteOnExit=p.Length>11 && p[11]=="1";
  }
  string FormatPrefs(){
-  return "0,"+positionMode+","+freeSaved+","+freePosition.X+","+freePosition.Y+","+(hideInactive?"1":"0")+","+displayMask+","+metricOrder+","+(innAlerts?"1":"0")+","+(showDropKinds?"1":"0")+(battleOnly?",1":"");
+  return "0,"+positionMode+","+freeSaved+","+freePosition.X+","+freePosition.Y+","+(hideInactive?"1":"0")+","+displayMask+","+metricOrder+","+(innAlerts?"1":"0")+","+(showDropKinds?"1":"0")+(deleteOnExit?(battleOnly?",1,1":",0,1"):(battleOnly?",1":""));
  }
  void LoadPrefs(){try{ParsePrefs(File.ReadAllText(PrefPath()));}catch{}if(positionMode!=0&&positionMode!=2)positionMode=0;Invalidate();}
- void SavePrefs(){try{Directory.CreateDirectory(Path.GetDirectoryName(PrefPath()));File.WriteAllText(PrefPath(),FormatPrefs());}catch{}}
+ bool SavePrefs(){
+  try{WriteAtomic(PrefPath(),FormatPrefs(),null);return true;}
+  catch(Exception e){Log("Preferences: "+e.Message);return false;}
+ }
+ void ToggleClearOnExit(){
+  deleteOnExit=!deleteOnExit;
+  if(!SavePrefs()){
+   deleteOnExit=!deleteOnExit;
+   MessageBox.Show("설정을 저장하지 못해 변경을 취소했습니다.","CUCKOO");
+  }
+ }
 
  protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(CanMove&&e.Button==MouseButtons.Left){moving=true;dragOffset=e.Location;Capture=true;}}
  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(moving&&CanMove){freePosition=new Point(Cursor.Position.X-dragOffset.X,Cursor.Position.Y-dragOffset.Y);freeSaved=true;Location=freePosition;}}
@@ -901,8 +1020,8 @@ public partial class CEX : Form {
 
  Form trayPopup;
  void OpenTray(){if(trayPopup!=null&&!trayPopup.IsDisposed){trayPopup.Close();return;}var f=new TrayPopup(this);trayPopup=f;f.FormClosed+=(a,b)=>trayPopup=null;f.Show();f.Activate();}
- void ResetRecords(){if(AskReset()){StopDrop();SetManualPause(false);try{File.Delete(UpdateStatePath());}catch(Exception e){Log(e.Message);}InterruptCount();ResetClocks();priorDrop=new DropState();huntStarted=false;battles=0;measuredBattles=0;totalBattleSeconds=0;StartDrop();Invalidate();}}
- void TrayAction(int k){if(k==0){overlayEnabled=!overlayEnabled;if(!overlayEnabled)Hide();else Tick();}else if(k==1)OpenOpacitySettings();else if(k==2){quitting=true;Close();}}
+ void ResetRecords(){if(AskReset()){if(!ClearHistory(HistoryPath(),UpdateStatePath())){MessageBox.Show("사냥 기록을 삭제할 수 없어 초기화를 취소했습니다.","CUCKOO");return;}StopDrop();SetManualPause(false);InterruptCount();ResetClocks();priorDrop=new DropState();huntStarted=false;battles=0;measuredBattles=0;totalBattleSeconds=0;StartDrop();Invalidate();}}
+ void TrayAction(int k){if(k==0){overlayEnabled=!overlayEnabled;if(!overlayEnabled)Hide();else Tick();}else if(k==1)OpenOpacitySettings();else if(k==2){userExit=true;quitting=true;Close();}}
  class Painted:Form{
  protected float scale; protected CEX owner;
  protected Color Ink{get{return Color.FromArgb(240,242,245);}}
@@ -953,7 +1072,7 @@ public partial class CEX : Form {
  int tab=0,sort=0,scroll=0;TextBox search;System.Collections.Generic.List<string> shownPrices=new System.Collections.Generic.List<string>();System.Collections.Generic.Dictionary<Rectangle,DropItem> editHits=new System.Collections.Generic.Dictionary<Rectangle,DropItem>();bool dragging=false,closePressed=false,resetPressed=false,eyePressed=false,windowDrag=false;Point windowOffset;Timer refresh=new Timer();ToolTip resetTip=new ToolTip();int tipShown=0;
  System.Collections.Generic.Dictionary<string,string> paths=new System.Collections.Generic.Dictionary<string,string>();
  System.Collections.Generic.Dictionary<string,Image> images=new System.Collections.Generic.Dictionary<string,Image>();
- public SettingsWindow(CEX o):base(o,520,786){Text="CUCKOO 설정";o.ReadLogin(false);Icon=o.Icon;search=new TextBox{Visible=false,Bounds=new Rectangle((int)(24*scale),(int)(150*scale),(int)(472*scale),(int)(32*scale)),Font=new Font("Malgun Gothic",14,FontStyle.Bold)};Controls.Add(search);search.TextChanged+=(a,b)=>{scroll=0;Invalidate();};try{var p=File.ReadAllText(SettingsPos()).Split(',');var loc=new Point(int.Parse(p[0]),int.Parse(p[1]));var w=Screen.FromPoint(loc).WorkingArea;Location=new Point(Math.Max(w.Left,Math.Min(loc.X,w.Right-Width)),Math.Max(w.Top,Math.Min(loc.Y,w.Bottom-Height)));}catch{}try{foreach(string l in File.ReadAllLines(Path.Combine(CEX.PackageRoot,"thumbs","index.tsv"))){var p=l.Split('\t');if(p.Length==2)paths[Norm(p[0])]=p[1];}}catch{}refresh.Interval=1000;refresh.Tick+=(a,b)=>{Invalidate();};refresh.Start();FormClosed+=(a,b)=>{try{File.WriteAllText(SettingsPos(),Location.X+","+Location.Y);}catch{}refresh.Dispose();resetTip.Dispose();foreach(var im in images.Values)im.Dispose();};}
+ public SettingsWindow(CEX o):base(o,520,812){Text="CUCKOO 설정";o.ReadLogin(false);Icon=o.Icon;search=new TextBox{Visible=false,Bounds=new Rectangle((int)(24*scale),(int)(150*scale),(int)(472*scale),(int)(32*scale)),Font=new Font("Malgun Gothic",14,FontStyle.Bold)};Controls.Add(search);search.TextChanged+=(a,b)=>{scroll=0;Invalidate();};try{var p=File.ReadAllText(SettingsPos()).Split(',');var loc=new Point(int.Parse(p[0]),int.Parse(p[1]));var w=Screen.FromPoint(loc).WorkingArea;Location=new Point(Math.Max(w.Left,Math.Min(loc.X,w.Right-Width)),Math.Max(w.Top,Math.Min(loc.Y,w.Bottom-Height)));}catch{}try{foreach(string l in File.ReadAllLines(Path.Combine(CEX.PackageRoot,"thumbs","index.tsv"))){var p=l.Split('\t');if(p.Length==2)paths[Norm(p[0])]=p[1];}}catch{}refresh.Interval=1000;refresh.Tick+=(a,b)=>{Invalidate();};refresh.Start();FormClosed+=(a,b)=>{try{File.WriteAllText(SettingsPos(),Location.X+","+Location.Y);}catch{}refresh.Dispose();resetTip.Dispose();foreach(var im in images.Values)im.Dispose();};}
  static string Norm(string n){return System.Text.RegularExpressions.Regex.Replace(n.Normalize(System.Text.NormalizationForm.FormKC),@"\s+","");}
  string SettingsPos(){return Path.Combine(Path.GetDirectoryName(owner.PrefPath()),"settings-position.txt");}
  Image Img(string name){string p;Image im;if(!paths.TryGetValue(Norm(name),out p)){foreach(string suffix in new[]{"(土)","(水)","(火)","(風)","(雷)"})if(paths.TryGetValue(Norm(name)+suffix,out p))break;if(p==null)return null;}if(images.TryGetValue(p,out im))return im;try{using(var src=Image.FromFile(Path.Combine(CEX.PackageRoot,"thumbs",p)))im=new Bitmap(src);images[p]=im;return im;}catch{return null;}}
@@ -985,9 +1104,9 @@ public partial class CEX : Form {
  Txt(g,"드랍 수량 표시 방식",14,Ink,36,516,true);
  Choice(g,DropModeButton(false),"총 개수",!owner.showDropKinds);
  Choice(g,DropModeButton(true),"개수 + 종류",owner.showDropKinds);
- Section(g,562,216,"기타 설정");
- string[] other={"본클라 활성화","클라이언트 위치 자동 복원","비활성화 시 오버레이 자동 숨기기","백칠퀘 알림","주막 임무 알림","전투 시간만 집계","Windows 시작 시 자동 실행"};
- bool[] active={owner.cycleEnabled,owner.restoreEnabled,owner.hideInactive,owner.baekchilEnabled,owner.innAlerts,owner.battleOnly,owner.loginEnabled};
+ Section(g,562,242,"기타 설정");
+ string[] other={"본클라 활성화","클라이언트 위치 자동 복원","비활성화 시 오버레이 자동 숨기기","백칠퀘 알림","주막 임무 알림","전투 시간만 집계","Windows 시작 시 자동 실행","쿠쿠 종료 시 사냥 기록 자동 삭제"};
+ bool[] active={owner.cycleEnabled,owner.restoreEnabled,owner.hideInactive,owner.baekchilEnabled,owner.innAlerts,owner.battleOnly,owner.loginEnabled,owner.deleteOnExit};
  for(int i=0;i<other.Length;i++){
   var button=SettingButton(i);
   Txt(g,other[i],14,Ink,36,button.Y+2);
@@ -1037,6 +1156,7 @@ public partial class CEX : Form {
  else if(SettingButton(4).Contains(p)){owner.innAlerts=!owner.innAlerts;owner.SavePrefs();}
  else if(SettingButton(5).Contains(p)){owner.SelectBattleTime(!owner.battleOnly);owner.SavePrefs();owner.Invalidate();}
  else if(SettingButton(6).Contains(p))owner.ChangeLogin(!owner.loginEnabled);
+ else if(SettingButton(7).Contains(p))owner.ToggleClearOnExit();
  Invalidate();}
  protected override void OnMouseMove(MouseEventArgs e){if(dragMetric>=0){overMetric=MetricAt(Logical(e.Location));Invalidate();return;}if(windowDrag){Location=new Point(Cursor.Position.X-windowOffset.X,Cursor.Position.Y-windowOffset.Y);}else if(dragging)Slide(Logical(e.Location).X);else{Point p=Logical(e.Location);int hit=new Rectangle(420,16,40,48).Contains(p)?1:new Rectangle(376,16,40,48).Contains(p)?2:0;if(hit!=tipShown){tipShown=hit;resetTip.Hide(this);if(hit!=0)resetTip.Show(hit==1?"사냥 및 상재 기록 초기화":owner.overlayEnabled?"오버레이 숨기기":"오버레이 표시",this,e.X,e.Y+18,1800);}Cursor=hit!=0?Cursors.Hand:Cursors.Default;}}
  protected override void OnMouseUp(MouseEventArgs e){
@@ -1129,7 +1249,7 @@ public partial class CEX : Form {
  var rect=new Rectangle(16,82,logicalWidth-32,13);using(var p=Rounded(rect,8))using(var b=new SolidBrush(Color.FromArgb(53,57,66))){g.FillPath(b,p);if(hasValue&&ratio>0){g.SetClip(p);using(var fill=new SolidBrush(tone))using(var fp=Rounded(new Rectangle(16,82,Math.Max(8,(int)((logicalWidth-32)*ratio)),13),8))g.FillPath(fill,fp);g.ResetClip();}}
  }
  protected override void OnFormClosing(FormClosingEventArgs e){if(!quitting && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;ShowInTaskbar=false;return;}base.OnFormClosing(e);}
- protected override void OnFormClosed(FormClosedEventArgs e){if(pauseRegistered)UnregisterHotKey(Handle,902);if(cycleRegistered)UnregisterHotKey(Handle,901);StopDrop();keyTimer.Stop();timer.Stop();if(opacitySettings!=null)opacitySettings.Close();tray.Visible=false;tray.Dispose();base.OnFormClosed(e);}
+ protected override void OnFormClosed(FormClosedEventArgs e){if(pauseRegistered)UnregisterHotKey(Handle,902);if(cycleRegistered)UnregisterHotKey(Handle,901);keyTimer.Stop();timer.Stop();FinishHistory();StopDrop();if(opacitySettings!=null)opacitySettings.Close();tray.Visible=false;tray.Dispose();base.OnFormClosed(e);}
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override CreateParams CreateParams { get { var cp=base.CreateParams; cp.ExStyle=(cp.ExStyle | 0x00000080 | 0x08000000 | 0x00080000 | 0x00000020) & ~0x00040000; return cp; } }
  protected override void WndProc(ref Message m){if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){if(trackedGame!=IntPtr.Zero&&((m.LParam.ToInt64()>>16)&65535)==(int)(cycleKey&Keys.KeyCode))CycleInput(true);return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
@@ -1319,12 +1439,12 @@ public partial class CEX : Form {
  PublishProfile(profile);GaugeLog(geometry+" found "+profile);ObserveBattleClock(false,true,false);ObserveGauge(true);ratio=bestFill/147.0;hasValue=true;
 
  RefreshOverlay();
- }catch(Exception ex){Status("Capture error: "+ex.Message);if(trackedGame==IntPtr.Zero||!IsWindow(trackedGame)){Hide();InterruptCount();}else CaptureUnavailable();Hold();}}
+ }catch(Exception ex){Status("Capture error: "+ex.Message);if(trackedGame==IntPtr.Zero||!IsWindow(trackedGame)){Hide();InterruptCount();}else CaptureUnavailable();Hold();}finally{if(!quitting&&!IsDisposed)Checkpoint();}}
 }
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.11");
+ internal static readonly Version CurrentVersion = new Version("0.7.12");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
