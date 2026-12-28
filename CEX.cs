@@ -393,6 +393,8 @@ public partial class CEX : Form {
  }
  bool SaveHistory(string path){
   try{
+   if(pendingClearTransfer!=null&&!ClearHistory(path,pendingClearTransfer))
+    throw new IOException("Previous session cleanup incomplete");
    var v=CaptureHistory();
    WriteAtomic(path,Json().Serialize(v),path+".bak");
    savedHistory=v;savedRaw=rawDrop;retrySave=0;historyError=false;return true;
@@ -406,9 +408,16 @@ public partial class CEX : Form {
   }
  }
  void Checkpoint(){
+  if(sessionCleared)return;
   if(uptime.ElapsedMilliseconds>=retrySave&&HistoryChanged())SaveHistory(HistoryPath());
  }
+ string pendingClearTransfer;
  void RecoverHistory(string path,string transfer,bool updating){
+  // A confirmed shutdown may have interrupted cleanup between files.
+  if(File.Exists(path+".clear")){
+   if(!ClearHistory(path,transfer))pendingClearTransfer=transfer;
+   return;
+  }
   var handoff=updating?ReadHistory(transfer):null;
   var primary=ReadHistory(path);
   var v=handoff??primary??ReadHistory(path+".bak");
@@ -432,12 +441,33 @@ public partial class CEX : Form {
  }
  bool ClearHistory(string path,string transfer){
   try{
-   foreach(string file in new[]{transfer+".tmp",transfer,path+".tmp",path+".bak",path})File.Delete(file);
+   foreach(string file in new[]{transfer+".tmp",transfer,path+".tmp",path+".bak",path,path+".clear"})File.Delete(file);
+   pendingClearTransfer=null;
    savedHistory=null;savedRaw=null;retrySave=0;historyError=false;return true;
   }catch(Exception e){Log("Hunt history reset: "+e.Message);return false;}
  }
+ bool sessionCleared;
+ const int EndSessionMessage=0x0016;
+ bool ShouldClearSession(int message,IntPtr confirmed,IntPtr flags){
+  // WM_QUERYENDSESSION is provisional. Only accept a confirmed shutdown,
+  // restart or logoff, never Restart Manager app replacement or forced close.
+  const long closeApp=1,critical=0x40000000;
+  return message==EndSessionMessage&&confirmed!=IntPtr.Zero&&
+   (flags.ToInt64()&(closeApp|critical))==0&&deleteOnExit&&!quitting&&!sessionCleared;
+ }
+ void ClearSession(string path,string transfer){
+  sessionCleared=true;
+  try{
+   Directory.CreateDirectory(Path.GetDirectoryName(path));
+   using(var marker=new FileStream(path+".clear",FileMode.Create,FileAccess.Write,FileShare.None)){
+    marker.WriteByte(1);marker.Flush(true);
+   }
+  }catch(Exception e){Log("Shutdown marker: "+e.Message);}
+  ClearHistory(path,transfer);
+ }
  bool ClearOnClose(){return userExit&&deleteOnExit;}
  void FinishHistory(){
+  if(sessionCleared)return;
   huntTime.Stop();
   if(ClearOnClose()){
    if(ClearHistory(HistoryPath(),UpdateStatePath()))return;
@@ -455,7 +485,7 @@ public partial class CEX : Form {
  }
  volatile bool checkingUpdate; volatile CexUpdate.Download pendingUpdate; long nextUpdateCheck;
  void StartUpdateCheck(){if(checkingUpdate||pendingUpdate!=null||uptime.ElapsedMilliseconds<nextUpdateCheck)return;checkingUpdate=true;nextUpdateCheck=uptime.ElapsedMilliseconds+300000;System.Threading.ThreadPool.QueueUserWorkItem(delegate{try{pendingUpdate=CexUpdate.Fetch();}finally{checkingUpdate=false;}});}
- void PollUpdate(){if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(workerStopping||finalFolder!=null||(trackedGame==IntPtr.Zero&&dropWorker!=null)||assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{if(dropFolder!=null&&!ReadSnapshot(dropFolder))return;WriteAtomic(UpdateStatePath(),Json().Serialize(CaptureHistory()),null);CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
+ void PollUpdate(){if(sessionCleared||pendingClearTransfer!=null)return;if(uptime.ElapsedMilliseconds>=nextUpdateCheck)StartUpdateCheck();var u=pendingUpdate;if(u==null)return;if(workerStopping||finalFolder!=null||(trackedGame==IntPtr.Zero&&dropWorker!=null)||assigning||Application.OpenForms.Count>1||huntTime.IsRunning||pendingBattle||battleStart>=0||(!fieldSeen&&trackedGame!=IntPtr.Zero))return;try{if(dropFolder!=null&&!ReadSnapshot(dropFolder))return;WriteAtomic(UpdateStatePath(),Json().Serialize(CaptureHistory()),null);CexUpdate.Launch(u);pendingUpdate=null;quitting=true;Close();}catch(Exception e){Log(e.ToString());pendingUpdate=null;try{File.Delete(UpdateStatePath());File.Delete(u.path);}catch{}}}
  const int IdleScanMs=2000, WorkerGraceMs=30000;
  long idleSinceOcr=-1, nextWorkerRetry, workerStarted, nextCleanup;
  volatile bool workerStopping;
@@ -1252,7 +1282,10 @@ public partial class CEX : Form {
  protected override void OnFormClosed(FormClosedEventArgs e){if(pauseRegistered)UnregisterHotKey(Handle,902);if(cycleRegistered)UnregisterHotKey(Handle,901);keyTimer.Stop();timer.Stop();FinishHistory();StopDrop();if(opacitySettings!=null)opacitySettings.Close();tray.Visible=false;tray.Dispose();base.OnFormClosed(e);}
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override CreateParams CreateParams { get { var cp=base.CreateParams; cp.ExStyle=(cp.ExStyle | 0x00000080 | 0x08000000 | 0x00080000 | 0x00000020) & ~0x00040000; return cp; } }
- protected override void WndProc(ref Message m){if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){if(trackedGame!=IntPtr.Zero&&((m.LParam.ToInt64()>>16)&65535)==(int)(cycleKey&Keys.KeyCode))CycleInput(true);return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
+ protected override void WndProc(ref Message m){
+  if(m.Msg==EndSessionMessage&&ShouldClearSession(m.Msg,m.WParam,m.LParam))
+   ClearSession(HistoryPath(),UpdateStatePath());
+  if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){if(trackedGame!=IntPtr.Zero&&((m.LParam.ToInt64()>>16)&65535)==(int)(cycleKey&Keys.KeyCode))CycleInput(true);return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RECT r);
@@ -1444,7 +1477,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.12");
+ internal static readonly Version CurrentVersion = new Version("0.7.13");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;

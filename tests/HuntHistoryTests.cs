@@ -27,6 +27,39 @@ public partial class CEX {
   finally{Directory.Delete(folder,true);}
   Console.WriteLine("Hunt history checks passed: "+historyChecks);
  }
+ void ShutdownCases(string path,string transfer){
+  var one=new IntPtr(1);var zero=IntPtr.Zero;
+  var logoff=new IntPtr(unchecked((int)0x80000000));
+  VerifyHistory(!ShouldClearSession(0x16,one,zero),"default retain on shutdown");
+  deleteOnExit=true;
+  VerifyHistory(!ShouldClearSession(0x11,one,zero),"shutdown query");
+  VerifyHistory(!ShouldClearSession(0x16,zero,logoff),"cancelled logoff");
+  VerifyHistory(!ShouldClearSession(0x16,one,one),"Restart Manager");
+  VerifyHistory(!ShouldClearSession(0x16,one,new IntPtr(0x40000000)),"forced close");
+  quitting=true;
+  VerifyHistory(!ShouldClearSession(0x16,one,zero),"update in progress");
+  quitting=false;
+  VerifyHistory(ShouldClearSession(0x16,one,zero),"shutdown and restart");
+  VerifyHistory(ShouldClearSession(0x16,one,logoff),"logoff");
+  huntStarted=true;battles=7;
+  VerifyHistory(SaveHistory(path)&&SaveHistory(path),"session before shutdown");
+  File.Copy(path,transfer);
+  ClearSession(path,transfer);
+  FinishHistory();Checkpoint();
+  VerifyHistory(!File.Exists(path)&&!File.Exists(path+".bak")&&!File.Exists(transfer)&&!File.Exists(path+".clear"),"close cannot recreate history");
+  VerifyHistory(!ShouldClearSession(0x16,one,zero),"idempotent shutdown");
+  var next=HistoryInstance();
+  File.WriteAllText(path+".bak","{\"battles\":7,\"items\":[]}");
+  File.Copy(path+".bak",transfer);
+  File.WriteAllText(path+".clear","1");
+  next.RecoverHistory(path,transfer,true);
+  VerifyHistory(next.battles==0&&!File.Exists(path+".clear")&&!File.Exists(path+".bak")&&!File.Exists(transfer),"finish interrupted cleanup before restore");
+  next.battles=3;next.huntStarted=true;
+  VerifyHistory(next.SaveHistory(path),"new session saves normally");
+  var recovered=HistoryInstance();recovered.deleteOnExit=true;
+  recovered.RecoverHistory(path,transfer,false);
+  VerifyHistory(recovered.battles==3,"no marker after crash preserves new session");
+ }
  void HistoryCases(string folder){
   string path=Path.Combine(folder,"history.json"),transfer=Path.Combine(folder,"update-session.json");
   const string old="0,2,True,-10,20,1,255,01237456,1,1";
@@ -39,7 +72,7 @@ public partial class CEX {
    VerifyHistory(deleteOnExit&&battleOnly==only&&ClearOnClose(),"independent opt-in");
   }
   userExit=false;quitting=true;
-  VerifyHistory(!ClearOnClose(),"updater and system close keep state");
+  VerifyHistory(!ClearOnClose(),"updater and unspecified close keep state");
   huntStarted=true;restoredTicks=120*TimeSpan.TicksPerSecond;
   combatDuration.milliseconds=40500;battles=4;measuredBattles=3;totalBattleSeconds=39;
   rawDrop=Json().Deserialize<DropState>("{\"items\":[{\"name\":\"검\",\"quantity\":1,\"subtotal\":120}],\"visible\":[[\"검\",1]]}");
@@ -72,5 +105,6 @@ public partial class CEX {
   VerifyHistory(h.ClearHistory(path,transfer)&&!File.Exists(path+".tmp"),"manual clear");
   h=HistoryInstance();h.RecoverHistory(path,transfer,true);
   VerifyHistory(!h.HistoryChanged()&&h.battles==0&&!File.Exists(path+".bak")&&!File.Exists(transfer),"reset survives restart");
+  HistoryInstance().ShutdownCases(path,transfer);
  }
 }
