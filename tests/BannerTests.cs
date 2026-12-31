@@ -27,11 +27,12 @@ public partial class CEX {
   foreach(AlertKind k in new[]{AlertKind.Update,AlertKind.Weekly,AlertKind.Complete,AlertKind.Advance}){
    b.Start(k,0);
    int n=k==AlertKind.Update?5000:10000;
-   ExpectBanner(b.Busy&&b.Duration==n,"duration "+k);
-   b.Step(1000,true);b.Step(1500,false);b.Step(99000,true);
+   ExpectBanner(b.Busy&&b.Duration==n&&b.Seconds==n/1000,"duration "+k);
+   b.Step(999,true);ExpectBanner(b.Seconds==n/1000,"round up");
+   b.Step(1000,true);ExpectBanner(b.Seconds==n/1000-1,"tick");b.Step(1500,false);b.Step(99000,true);
    ExpectBanner(b.Left==n-1000,"pause on hide "+k);
    for(int i=1;i<n/1000;i++)b.Step(99000+i*1000,true);
-   ExpectBanner(!b.Busy,"expiry "+k);
+   ExpectBanner(!b.Busy&&b.Seconds==0,"expiry "+k);
   }
   var work=new Rectangle(0,0,1920,1040);
   var normal=AlertBounds(new Rectangle(0,0,1024,108),work);
@@ -45,12 +46,15 @@ public partial class CEX {
   }
   if(Environment.OSVersion.Platform==PlatformID.Win32NT){
    using(var w=new AlertWindow()){
-    w.Place(normal);w.Progress=.55f;
+    w.Place(normal);w.Progress=.55f;w.Seconds=6;
     foreach(AlertKind k in new[]{AlertKind.Update,AlertKind.Weekly,AlertKind.Complete,AlertKind.Advance}){
      w.Kind=k;w.Caption=k==AlertKind.Advance?"주막 임무 완료까지 02:10:30!":"자동 업데이트 완료!";
      using(var image=new Bitmap(w.Width,w.Height)){
       w.DrawToBitmap(image,w.ClientRectangle);
-      Color pixel=image.GetPixel(18,20);
+      Color panel=image.GetPixel(100,5);
+      ExpectBanner(panel.R<50&&panel.G<50&&panel.B<50,"dark panel");
+      Color pixel=image.GetPixel(110,w.Height-w.Height/6-2);
+      ExpectBanner(pixel.ToArgb()!=image.GetPixel(420,w.Height-w.Height/6-2).ToArgb(),"progress");
       ExpectBanner(k==AlertKind.Update?pixel.B>pixel.R:k==AlertKind.Weekly?pixel.R>pixel.B:pixel.G>pixel.R,"paint "+k);
      }
     }

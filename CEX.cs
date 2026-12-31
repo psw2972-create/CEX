@@ -1016,6 +1016,7 @@ public partial class CEX : Form {
  sealed class BannerClock {
   public AlertKind Kind;
   public int Duration,Left;
+  public int Seconds {get{return (Left+999)/1000;}}
   long last;
   public bool Busy {get{return Left>0;}}
   public void Start(AlertKind kind,long now){
@@ -1072,38 +1073,64 @@ public partial class CEX : Form {
    Bounds=r;
    using(var shape=Rounded(ClientRectangle,Math.Max(8,Height/3)))Region=new Region(shape);
   }
+  public int Seconds;
+  void PaintSymbol(Graphics g,Color accent){
+   using(var pen=new Pen(accent,2.6f)){
+    pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
+    if(Kind==AlertKind.Update){
+     g.DrawLine(pen,16,3,16,21);
+     g.DrawLines(pen,new[]{new Point(9,14),new Point(16,21),new Point(23,14)});
+     g.DrawLines(pen,new[]{new Point(4,21),new Point(4,28),new Point(28,28),new Point(28,21)});
+    }else if(Kind==AlertKind.Weekly){
+     using(var frame=Rounded(new Rectangle(3,6,26,23),5))g.DrawPath(pen,frame);
+     g.DrawLine(pen,4,12,28,12);g.DrawLine(pen,9,3,9,8);g.DrawLine(pen,23,3,23,8);
+     using(var fill=new SolidBrush(accent))
+      g.FillPolygon(fill,new[]{new Point(16,14),new Point(18,18),new Point(23,19),new Point(19,22),new Point(20,26),new Point(16,24),new Point(12,26),new Point(13,22),new Point(9,19),new Point(14,18)});
+    }else{
+     g.DrawEllipse(pen,3,3,26,26);
+     if(Kind==AlertKind.Complete)
+      g.DrawLines(pen,new[]{new Point(9,16),new Point(14,21),new Point(23,11)});
+     else if(Kind==AlertKind.Advance)
+      g.DrawLines(pen,new[]{new Point(16,8),new Point(16,16),new Point(22,19)});
+     else{g.DrawLine(pen,16,9,16,17);g.DrawLine(pen,16,22,16,23);}
+    }
+   }
+  }
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
    g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-   bool sky=Kind==AlertKind.Update,green=Kind==AlertKind.Complete||Kind==AlertKind.Advance;
-   Color top=sky?Color.FromArgb(164,228,255):green?Color.FromArgb(167,251,188):Color.FromArgb(255,225,122);
-   Color bot=sky?Color.FromArgb(94,200,255):green?Color.FromArgb(89,233,142):Color.FromArgb(255,202,72);
-   Color bar=sky?Color.FromArgb(22,83,192):green?Color.FromArgb(13,109,56):Color.FromArgb(159,98,10);
-   using(var brush=new LinearGradientBrush(ClientRectangle,top,bot,90f))g.FillRectangle(brush,ClientRectangle);
-   int w=ClientSize.Width,h=ClientSize.Height;
+   Color accent=Kind==AlertKind.Update?Color.FromArgb(125,205,255):
+    Kind==AlertKind.Weekly?Color.FromArgb(255,209,105):
+    Kind==AlertKind.SaveError?Color.FromArgb(255,146,133):Color.FromArgb(145,240,188);
+   int w=ClientSize.Width,h=ClientSize.Height,pad=h/4,tile=(int)(h*.70f);
+   int left=pad+tile+h/5,right=w-pad,barH=Math.Max(2,h/16);
+   g.Clear(Color.FromArgb(24,32,40));
    using(var rim=Rounded(new Rectangle(1,1,w-2,h-2),h/3))
-   using(var pen=new Pen(Color.FromArgb(140,Color.White),2))g.DrawPath(pen,rim);
-   float icon=h*.54f,gap=h*.22f;
-   using(var font=FitFont(g,Caption,w-icon-gap-18,h*.46f)){
-    SizeF size=g.MeasureString(Caption,font);
-    float x=(w-size.Width-icon-gap)/2,mid=h*.41f;
-    var state=g.Save();g.TranslateTransform(x,mid-icon/2);g.ScaleTransform(icon/32,icon/32);
-    using(var bell=new GraphicsPath()){
-     bell.AddBezier(4,25,10,21,3,5,16,5);bell.AddBezier(16,5,29,5,22,21,28,25);
-     bell.CloseFigure();g.FillPath(Brushes.Black,bell);
+   using(var pen=new Pen(Color.FromArgb(58,Color.White),1.2f))g.DrawPath(pen,rim);
+   using(var chip=Rounded(new Rectangle(pad,(h-tile)/2,tile,tile),tile/2))
+   using(var tint=new SolidBrush(Color.FromArgb(28,accent)))g.FillPath(tint,chip);
+   var state=g.Save();
+   float icon=tile*.72f;
+   g.TranslateTransform(pad+(tile-icon)/2,(h-icon)/2);g.ScaleTransform(icon/32,icon/32);
+   PaintSymbol(g,accent);g.Restore(state);
+   using(var ink=new SolidBrush(accent)){
+    float mid=h*.39f;
+    using(var timer=new Font("Malgun Gothic",h*.25f,FontStyle.Bold,GraphicsUnit.Pixel)){
+     string label=Seconds+"초";
+     SizeF ts=g.MeasureString(label,timer);
+     g.DrawString(label,timer,ink,right-ts.Width,mid-ts.Height/2);
+     using(var font=FitFont(g,Caption,right-left-ts.Width-h*.15f,h*.37f)){
+      SizeF size=g.MeasureString(Caption,font);
+      g.DrawString(Caption,font,Brushes.White,left,mid-size.Height/2);
+     }
     }
-    g.FillEllipse(Brushes.Black,13,2,6,6);g.FillPie(Brushes.Black,12,23,8,8,0,180);
-    using(var ring=new Pen(Color.Black,2.6f)){
-     ring.StartCap=ring.EndCap=LineCap.Round;
-     g.DrawArc(ring,2,2,28,28,185,43);g.DrawArc(ring,2,2,28,28,312,43);
+    var track=new Rectangle(left,h-h/6-barH,right-left,barH);
+    using(var path=Rounded(track,barH))
+    using(var bg=new SolidBrush(Color.FromArgb(53,65,75))){
+     g.FillPath(bg,path);
+     var clip=g.Save();g.SetClip(path,CombineMode.Intersect);
+     g.FillRectangle(ink,track.X,track.Y,track.Width*Progress,barH);g.Restore(clip);
     }
-    g.Restore(state);g.DrawString(Caption,font,Brushes.Black,x+icon+gap,mid-size.Height/2);
-   }
-   int bh=Math.Max(4,h/10),pad=h/5;
-   var track=new Rectangle(pad,h-bh-h/10,w-2*pad,bh);
-   using(var path=Rounded(track,bh))using(var light=new SolidBrush(Color.FromArgb(75,bar)))
-   using(var dark=new SolidBrush(bar)){
-    g.FillPath(light,path);g.SetClip(path);g.FillRectangle(dark,track.X,track.Y,track.Width*Progress,bh);g.ResetClip();
    }
   }
  }
@@ -1117,6 +1144,7 @@ public partial class CEX : Form {
  }
  void PresentBanner(){
   alertWindow.Place(AlertBounds(Bounds,Screen.FromRectangle(Bounds).WorkingArea));
+  alertWindow.Seconds=alertClock.Seconds;
   alertWindow.Progress=alertClock.Left/(float)alertClock.Duration;
   if(!alertWindow.Visible)alertWindow.Show(this);
   alertWindow.Invalidate();
@@ -1695,7 +1723,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.16");
+ internal static readonly Version CurrentVersion = new Version("0.7.17");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
