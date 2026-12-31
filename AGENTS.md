@@ -9,3 +9,11 @@
 5. 정식 빌드는 .github/workflows/build-release.yml을 사용한다. 루트의 두 BAT 파일과 구버전 패키지 ZIP, update.json은 과거 자료다. 버전은 CEX.cs의 CexUpdate.CurrentVersion에서 올린다. 캐시 접두사와 롤백 하한은 별도 값이다. 정식 배포 전에는 update-exe.json의 버전과 해시를 바꾸지 않는다.
 
 검사 환경에는 Python 3.11, NumPy, OpenCV, Pillow, PyYAML, Git 및 C# 컴파일러가 필요하다. Windows에서는 .NET Framework csc.exe를 기본으로 사용한다. Linux에서는 Mono의 mcs를 사용한다. 검사는 배포용 EXE를 게시하지 않는다.
+
+## 정식 업데이트와 패치노트
+
+공개 사이트 https://cuckoo-patch.mattetiger8192.chatgpt.site 에서 main의 patch-notes.json을 읽고 update-exe.json에 등록된 버전까지 게시한다.
+
+- 매 정식 업데이트마다 코드와 함께 patch-notes.json 맨 앞에 해당 버전의 한국어 패치노트를 작성한다. version은 v 없는 버전, date는 한국 시간 기준 배포일(YYYY-MM-DD), title은 한 줄 요약, changes는 [분류, 항목명, 설명] 배열의 목록이다. 분류는 신규, 개선, 수정 중에서 고른다.
+- 실제 사용자가 보는 변화, 설정 경로, 기본값과 제약을 구체적으로 쓴다. 이전 기록은 유지한다. 비공개 정보, 사용자 로그, 개발 중인 기능과 미확인 결과는 넣지 않는다. tests/test_patch_notes.py 검사를 포함해 전체 검사를 실행한다.
+- 배포 직후 v태그, 자동 업데이트 버전과 사이트의 해당 버전 링크(#v버전)를 확인한다. 한국 시간으로 배포일이 바뀌었으면 정정한다. 게시 중 오류가 생기면 원인을 확인하고 고친다.
