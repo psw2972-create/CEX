@@ -20,6 +20,10 @@ engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 
 class OptimizationTests(unittest.TestCase):
+    def test_capture_package_state(self):
+        for code,expected in [(15700,'unpackaged'),(122,'packaged'),(5,'unknown')]:
+            self.assertEqual(engine.capture_package_state(lambda size,name:code),expected)
+
     def test_wgc_border_request_and_recovery(self):
         for failure in ('none','unsupported','denied','timeout','closed','legacy','both'):
             with self.subTest(failure=failure):

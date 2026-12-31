@@ -52,7 +52,7 @@ public partial class CEX : Form {
  bool positionsDirty=false;
  bool cycleEnabled=true,restoreEnabled=true,pauseDown=true,cycleDown=true;
  Keys cycleKey=Keys.Oemtilde;
- class ClientSlot {public IntPtr h;public int pid;public int slot;public long restoreUntil;public SavedRect restoreTarget;public bool restoreFailed;}
+ class ClientSlot {public IntPtr h;public int pid;public int slot;public long restoreUntil;public SavedRect restoreTarget;public bool restoreFailed,restoreLogged;}
  public class SavedRect {public int X{get;set;} public int Y{get;set;} public int W{get;set;} public int H{get;set;}}
  System.Collections.Generic.List<ClientSlot> clients=new System.Collections.Generic.List<ClientSlot>();
  System.Collections.Generic.Dictionary<string,SavedRect> positions=new System.Collections.Generic.Dictionary<string,SavedRect>();
@@ -267,26 +267,31 @@ public partial class CEX : Form {
  void QueueRestore(ClientSlot c){SavedRect r;if(!restoreEnabled||!positions.TryGetValue(c.slot.ToString(),out r)||r==null||r.W<100||r.H<100)return;c.restoreTarget=r;c.restoreUntil=uptime.ElapsedMilliseconds+5000;}
  [DllImport("dwmapi.dll")]
  static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out RECT value,int size);
- static int RestoreAxis(int saved,int current,int start,int end,int length,int before,int after){
-  // GetWindowRect includes invisible resize borders. Preserve the exact saved
-  // outer origin, including negative coordinates on secondary monitors.
+ const int RestoreTolerance=20;
+ static int RestoreAxis(int saved,int current,int start,int end,int length){
+  // Keep exact outer coordinates at the edge, even when DWM reports no margins.
   int last=Math.Max(start,end-length);
-  // Previous releases may already have saved the clamped edge. Prefer a
-  // manually aligned live window over nudging it back onto that same edge.
-  if(saved==start&&current<start&&current>=start-before)return current;
-  if(saved==last&&current>last&&current<=last+after)return current;
-  if(saved<start-before)return start;
-  if(saved>last+after)return last;
-  return saved;
+  long low=(long)start-RestoreTolerance,high=(long)last+RestoreTolerance;
+  int target=saved<low?start:saved>high?last:saved;
+  // Don't nudge one aligned axis while restoring the other. An off-screen
+  // window must still be brought back even if it is close to its saved origin.
+  if(current>=low&&current<=high&&Math.Abs((long)current-target)<=RestoreTolerance)
+   return current;
+  return target;
  }
- static Point RestoreOrigin(SavedRect saved,RECT actual,Rectangle area,RECT visible,int limit){
-  int left=visible.L-actual.L,right=actual.R-visible.R;
-  int top=visible.T-actual.T,bottom=actual.B-visible.B;
+ static Point RestoreOrigin(SavedRect saved,RECT actual,Rectangle area){
   return new Point(
-   RestoreAxis(saved.X,actual.L,area.Left,area.Right,actual.R-actual.L,
-    Math.Min(limit,Math.Max(0,left)+2),Math.Min(limit,Math.Max(0,right)+2)),
-   RestoreAxis(saved.Y,actual.T,area.Top,area.Bottom,actual.B-actual.T,
-    Math.Min(limit,Math.Max(0,top)+2),Math.Min(limit,Math.Max(0,bottom)+2)));
+   RestoreAxis(saved.X,actual.L,area.Left,area.Right,actual.R-actual.L),
+   RestoreAxis(saved.Y,actual.T,area.Top,area.Bottom,actual.B-actual.T));
+ }
+ static string FrameMargins(IntPtr hwnd,RECT actual){
+  // DWM is diagnostic only. Missing or zero borders cannot move a client.
+  try{
+   RECT v;
+   if(DwmGetWindowAttribute(hwnd,9,out v,Marshal.SizeOf(typeof(RECT)))==0&&v.R>v.L&&v.B>v.T)
+    return (v.L-actual.L)+","+(v.T-actual.T)+","+(actual.R-v.R)+","+(actual.B-v.B);
+  }catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+  return "unknown";
  }
  bool RestoreClient(ClientSlot c){
   var r=c.restoreTarget;
@@ -296,19 +301,27 @@ public partial class CEX : Form {
   RECT actual;
   if(!GetWindowRect(c.h,out actual)||actual.R-actual.L<100||actual.B-actual.T<100)return true;
   var area=Screen.FromRectangle(new Rectangle(r.X,r.Y,r.W,r.H)).WorkingArea;
-  int limit=(int)Math.Ceiling(12*Math.Max(1f,GetScale(c.h)));
-  RECT frame;
-  bool valid=false;
-  try{valid=DwmGetWindowAttribute(c.h,9,out frame,Marshal.SizeOf(typeof(RECT)))==0
-    &&frame.R>frame.L&&frame.B>frame.T;}
-  catch(DllNotFoundException){frame=actual;}
-  catch(EntryPointNotFoundException){frame=actual;}
-  if(!valid)frame=new RECT{L=actual.L+limit,T=actual.T,R=actual.R-limit,B=actual.B-limit};
-  Point target=RestoreOrigin(r,actual,area,frame,limit);
-  bool match=Math.Abs(actual.L-target.X)<=2&&Math.Abs(actual.T-target.Y)<=2;
-  if(!match&&!SetWindowPos(c.h,IntPtr.Zero,target.X,target.Y,0,0,0x0015))
-   Log("Client position restore failed: slot "+c.slot+" error "+Marshal.GetLastWin32Error());
-  if(uptime.ElapsedMilliseconds>=c.restoreUntil){
+  Point target=RestoreOrigin(r,actual,area);
+  bool match=actual.L==target.X&&actual.T==target.Y;
+  if(!c.restoreLogged){
+   Log("Client restore slot="+c.slot+" saved="+r.X+","+r.Y+" before="+actual.L+","+actual.T+
+    " target="+target.X+","+target.Y+" area="+area+" marginsLTRB="+FrameMargins(c.h,actual)+
+    " action="+(match?"keep":"move"));
+   c.restoreLogged=true;
+  }
+  if(!match){
+   if(!SetWindowPos(c.h,IntPtr.Zero,target.X,target.Y,0,0,0x0015))
+    Log("Client position restore failed: slot "+c.slot+" error "+Marshal.GetLastWin32Error());
+   else{
+    RECT after;
+    if(GetWindowRect(c.h,out after)){
+     Log("Client restore slot="+c.slot+" after="+after.L+","+after.T);
+     match=after.L==target.X&&after.T==target.Y;
+    }
+   }
+  }
+  // Once aligned, leave subsequent manual adjustments alone.
+  if(match||uptime.ElapsedMilliseconds>=c.restoreUntil){
    c.restoreTarget=null;
    if(match)Log("Client position restored: slot "+c.slot);
    else{c.restoreFailed=true;Log("Client position not confirmed: slot "+c.slot);Log("Saved position protected: slot "+c.slot);}
@@ -1526,7 +1539,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.14");
+ internal static readonly Version CurrentVersion = new Version("0.7.15");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;

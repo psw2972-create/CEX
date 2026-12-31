@@ -423,6 +423,15 @@ def normalize_capture(im,width,height,profile,frame):
   if not np.shares_memory(resized,frame):frame[:h]=resized
  return frame
 
+def capture_package_state(query):
+ # Report package identity only. Do not log package names or infer user consent.
+ import ctypes
+ size=ctypes.c_uint32()
+ result=query(ctypes.byref(size),None)
+ if result==15700:return "unpackaged"  # APPMODEL_ERROR_NO_PACKAGE
+ if result==122:return "packaged"     # ERROR_INSUFFICIENT_BUFFER
+ return "unknown"
+
 class LiveCapture:
  def __init__(self,target=None):
   self.target=target
@@ -440,7 +449,12 @@ class LiveCapture:
   self.u.GetClientRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
   self.u.ClientToScreen.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.POINT)]
   self.mode=os.environ.get("CEX_CAPTURE","wgc").lower()
-  self.borderless=sys.getwindowsversion().build>=20348
+  build=sys.getwindowsversion().build
+  self.borderless=build>=20348
+  if self.mode=="wgc":
+   try:package=capture_package_state(ctypes.windll.kernel32.GetCurrentPackageFullName)
+   except Exception:package="unknown"
+   print("WGC diagnostics: build=",build,"package=",package,"border setting supported by build=",self.borderless,flush=True)
   self.prefer_wgc=self.mode=="wgc";self.retry_at=0;self.started_capture=0
   self.publish_mode()
   self.sct=getattr(mss,"MSS",mss.mss)() if self.mode=="mss" else None
@@ -458,9 +472,9 @@ class LiveCapture:
    except OSError:pass
  def start_window(self,hwnd):
   try:self._start_window(hwnd)
-  except Exception:
+  except Exception as exc:
    if not self.borderless:raise
-   self.retry_default_border(hwnd,"start rejected")
+   self.retry_default_border(hwnd,"start rejected: "+type(exc).__name__)
  def retry_default_border(self,hwnd,reason):
   # Stay on WGC for background OCR. Do not loop on unsupported systems.
   self.borderless=False
