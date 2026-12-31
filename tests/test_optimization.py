@@ -20,6 +20,49 @@ engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 
 class OptimizationTests(unittest.TestCase):
+    def test_wgc_border_request_and_recovery(self):
+        for failure in ('none','unsupported','denied','timeout','closed','legacy','both'):
+            with self.subTest(failure=failure):
+                attempts=[]
+                class FakeCapture:
+                    def __init__(self,cursor_capture,draw_border,window_hwnd):
+                        attempts.append((cursor_capture,draw_border,window_hwnd))
+                        if failure=='unsupported' and draw_border is False:
+                            raise ValueError('unsupported')
+                    def event(self,fn):
+                        setattr(self,fn.__name__,fn)
+                        return fn
+                    def start_free_threaded(self):
+                        if failure=='both' or (failure=='denied' and len(attempts)==1):
+                            raise RuntimeError('denied')
+                        return self
+                    def stop(self):
+                        self.on_closed()
+                cap=engine.LiveCapture.__new__(engine.LiveCapture)
+                cap.capture_generation=0
+                cap.control=cap.target=None
+                cap.mode='wgc'
+                cap.borderless=failure!='legacy'
+                module=types.SimpleNamespace(WindowsCapture=FakeCapture)
+                with patch.dict(sys.modules,windows_capture=module), patch('builtins.print'):
+                    if failure=='both':
+                        with self.assertRaises(RuntimeError):
+                            cap.start_window(123)
+                        self.assertEqual(len(attempts),2)
+                        continue
+                    cap.start_window(123)
+                    if failure in ('timeout','closed'):
+                        old=cap.capture
+                        cap.retry_default_border(123,failure)
+                        old.on_closed()
+                        self.assertFalse(cap.closed)
+                    expected=[False] if failure=='none' else [None] if failure=='legacy' else [False,None]
+                    self.assertEqual(attempts,[(False,x,123) for x in expected])
+                    self.assertEqual(cap.mode,'wgc')
+                    self.assertEqual(cap.capture_hwnd,123)
+                    cap.start_window(456)
+                    self.assertEqual(attempts[-1],(False,expected[-1],456))
+
     def test_locked_snapshot_retry(self):
         import tempfile
         with tempfile.TemporaryDirectory() as path:

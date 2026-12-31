@@ -440,6 +440,7 @@ class LiveCapture:
   self.u.GetClientRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
   self.u.ClientToScreen.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.POINT)]
   self.mode=os.environ.get("CEX_CAPTURE","wgc").lower()
+  self.borderless=sys.getwindowsversion().build>=20348
   self.prefer_wgc=self.mode=="wgc";self.retry_at=0;self.started_capture=0
   self.publish_mode()
   self.sct=getattr(mss,"MSS",mss.mss)() if self.mode=="mss" else None
@@ -456,11 +457,22 @@ class LiveCapture:
    try:(self.target.parent/"capture_mode.txt").write_text(self.mode.upper(),encoding="utf-8")
    except OSError:pass
  def start_window(self,hwnd):
+  try:self._start_window(hwnd)
+  except Exception:
+   if not self.borderless:raise
+   self.retry_default_border(hwnd,"start rejected")
+ def retry_default_border(self,hwnd,reason):
+  # Stay on WGC for background OCR. Do not loop on unsupported systems.
+  self.borderless=False
+  print("Retrying WGC with system border:",reason,flush=True)
+  self._start_window(hwnd)
+ def _start_window(self,hwnd):
   self.capture_generation+=1;generation=self.capture_generation
   self.crop_spec=None
   if self.control is not None:
    try:self.control.stop()
    except Exception:pass
+  self.control=self.capture=None
   self.latest=None;self.closed=False;self.capture_hwnd=None;self.last_stamp=0
   from windows_capture import WindowsCapture
   # Only explicit HWND APIs; never ambiguous title matching.
@@ -468,7 +480,7 @@ class LiveCapture:
   params=inspect.signature(WindowsCapture).parameters
   key=next((k for k in ('window_hwnd','window_handle','hwnd') if k in params),None)
   if key is None:raise RuntimeError("WGC HWND API unavailable")
-  capture=WindowsCapture(cursor_capture=False,draw_border=None,**{key:hwnd})
+  capture=WindowsCapture(cursor_capture=False,draw_border=False if self.borderless else None,**{key:hwnd})
   self.started_capture=time.monotonic()
   @capture.event
   def on_frame_arrived(frame,capture_control):
@@ -482,7 +494,7 @@ class LiveCapture:
   self.capture=capture
   self.control=capture.start_free_threaded()
   self.capture_hwnd=hwnd;self.publish_mode()
-  print("Capture started: WGC HWND",hwnd,flush=True)
+  print("Capture started: WGC HWND",hwnd,"borderless requested:",self.borderless,flush=True)
  def suspend(self):
   # No capture callbacks or retained frame while minimized or waiting to reconnect.
   if self.control is not None:
@@ -532,7 +544,9 @@ class LiveCapture:
     if hwnd!=u.GetForegroundWindow():self.skipped+=1;return False,None
     im=np.asarray(self.sct.grab(dict(left=pt.x,top=pt.y,width=width,height=capture_height)))[:,:,:3]
    else:
-    if self.capture_hwnd!=hwnd or self.closed:
+    if self.capture_hwnd==hwnd and self.closed and self.borderless:
+     self.retry_default_border(hwnd,"session closed")
+    elif self.capture_hwnd!=hwnd or self.closed:
      self.start_window(hwnd)
     latest=self.latest
     raw_shape=latest[1] if latest is not None else None
@@ -543,7 +557,11 @@ class LiveCapture:
      hr=c.windll.dwmapi.DwmGetWindowAttribute(hwnd,9,c.byref(bounds),c.sizeof(bounds))
      if hr==0:bounds_info=(bounds.right-bounds.left,bounds.bottom-bounds.top,pt.x-bounds.left,pt.y-bounds.top)
     self.crop_spec=(width,height,capture_height,bounds_info)
-    if time.monotonic()-(latest[0] if latest else self.started_capture)>5:raise RuntimeError("WGC frame timeout")
+    if time.monotonic()-(latest[0] if latest else self.started_capture)>5:
+     if self.borderless:
+      self.retry_default_border(hwnd,"frame timeout")
+      self.skipped+=1;return False,None
+     raise RuntimeError("WGC frame timeout")
     if latest is None or latest[0]<=self.last_stamp or time.monotonic()-latest[0]>1:
      self.skipped+=1;return False,None
     self.last_stamp=latest[0]

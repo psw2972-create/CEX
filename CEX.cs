@@ -265,7 +265,56 @@ public partial class CEX : Form {
   Log("Main activation retry #"+cycleId+" accepted="+ok);
  }
  void QueueRestore(ClientSlot c){SavedRect r;if(!restoreEnabled||!positions.TryGetValue(c.slot.ToString(),out r)||r==null||r.W<100||r.H<100)return;c.restoreTarget=r;c.restoreUntil=uptime.ElapsedMilliseconds+5000;}
- bool RestoreClient(ClientSlot c){var r=c.restoreTarget;if(r==null)return c.restoreFailed;if(!restoreEnabled){c.restoreTarget=null;return false;}if(IsIconic(c.h)||IsZoomed(c.h)||!IsWindowVisible(c.h))return true;RECT actual;if(!GetWindowRect(c.h,out actual)||actual.R-actual.L<100||actual.B-actual.T<100)return true;var area=Screen.FromRectangle(new Rectangle(r.X,r.Y,r.W,r.H)).WorkingArea;int w=Math.Min(actual.R-actual.L,area.Width),h=Math.Min(actual.B-actual.T,area.Height);int x=Math.Max(area.Left,Math.Min(r.X,area.Right-w)),y=Math.Max(area.Top,Math.Min(r.Y,area.Bottom-h));bool match=Math.Abs(actual.L-x)<=2&&Math.Abs(actual.T-y)<=2;if(!match){if(!SetWindowPos(c.h,IntPtr.Zero,x,y,0,0,0x0015))Log("Client position restore failed: slot "+c.slot+" error "+Marshal.GetLastWin32Error());}if(uptime.ElapsedMilliseconds>=c.restoreUntil){if(match){c.restoreTarget=null;Log("Client position restored: slot "+c.slot);}else{Log("Client position not confirmed: slot "+c.slot);c.restoreTarget=null;c.restoreFailed=true;Log("Saved position protected: slot "+c.slot);}}return true;}
+ [DllImport("dwmapi.dll")]
+ static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out RECT value,int size);
+ static int RestoreAxis(int saved,int current,int start,int end,int length,int before,int after){
+  // GetWindowRect includes invisible resize borders. Preserve the exact saved
+  // outer origin, including negative coordinates on secondary monitors.
+  int last=Math.Max(start,end-length);
+  // Previous releases may already have saved the clamped edge. Prefer a
+  // manually aligned live window over nudging it back onto that same edge.
+  if(saved==start&&current<start&&current>=start-before)return current;
+  if(saved==last&&current>last&&current<=last+after)return current;
+  if(saved<start-before)return start;
+  if(saved>last+after)return last;
+  return saved;
+ }
+ static Point RestoreOrigin(SavedRect saved,RECT actual,Rectangle area,RECT visible,int limit){
+  int left=visible.L-actual.L,right=actual.R-visible.R;
+  int top=visible.T-actual.T,bottom=actual.B-visible.B;
+  return new Point(
+   RestoreAxis(saved.X,actual.L,area.Left,area.Right,actual.R-actual.L,
+    Math.Min(limit,Math.Max(0,left)+2),Math.Min(limit,Math.Max(0,right)+2)),
+   RestoreAxis(saved.Y,actual.T,area.Top,area.Bottom,actual.B-actual.T,
+    Math.Min(limit,Math.Max(0,top)+2),Math.Min(limit,Math.Max(0,bottom)+2)));
+ }
+ bool RestoreClient(ClientSlot c){
+  var r=c.restoreTarget;
+  if(r==null)return c.restoreFailed;
+  if(!restoreEnabled){c.restoreTarget=null;return false;}
+  if(IsIconic(c.h)||IsZoomed(c.h)||!IsWindowVisible(c.h))return true;
+  RECT actual;
+  if(!GetWindowRect(c.h,out actual)||actual.R-actual.L<100||actual.B-actual.T<100)return true;
+  var area=Screen.FromRectangle(new Rectangle(r.X,r.Y,r.W,r.H)).WorkingArea;
+  int limit=(int)Math.Ceiling(12*Math.Max(1f,GetScale(c.h)));
+  RECT frame;
+  bool valid=false;
+  try{valid=DwmGetWindowAttribute(c.h,9,out frame,Marshal.SizeOf(typeof(RECT)))==0
+    &&frame.R>frame.L&&frame.B>frame.T;}
+  catch(DllNotFoundException){frame=actual;}
+  catch(EntryPointNotFoundException){frame=actual;}
+  if(!valid)frame=new RECT{L=actual.L+limit,T=actual.T,R=actual.R-limit,B=actual.B-limit};
+  Point target=RestoreOrigin(r,actual,area,frame,limit);
+  bool match=Math.Abs(actual.L-target.X)<=2&&Math.Abs(actual.T-target.Y)<=2;
+  if(!match&&!SetWindowPos(c.h,IntPtr.Zero,target.X,target.Y,0,0,0x0015))
+   Log("Client position restore failed: slot "+c.slot+" error "+Marshal.GetLastWin32Error());
+  if(uptime.ElapsedMilliseconds>=c.restoreUntil){
+   c.restoreTarget=null;
+   if(match)Log("Client position restored: slot "+c.slot);
+   else{c.restoreFailed=true;Log("Client position not confirmed: slot "+c.slot);Log("Saved position protected: slot "+c.slot);}
+  }
+  return true;
+ }
  void RefreshClients(bool force){if(!force&&uptime.ElapsedMilliseconds<nextSearch)return;SyncClients(ClientWindows());nextSearch=uptime.ElapsedMilliseconds+500;if(!restoreEnabled){foreach(var c in clients){c.restoreTarget=null;c.restoreFailed=false;}return;}bool changed=false;foreach(var c in clients){if(RestoreClient(c))continue;RECT r;if(IsIconic(c.h)||IsZoomed(c.h)||!GetWindowRect(c.h,out r)||r.R-r.L<100||r.B-r.T<100)continue;SavedRect old;if(!positions.TryGetValue(c.slot.ToString(),out old)||old==null||old.X!=r.L||old.Y!=r.T||old.W!=r.R-r.L||old.H!=r.B-r.T){positions[c.slot.ToString()]=new SavedRect{X=r.L,Y=r.T,W=r.R-r.L,H=r.B-r.T};changed=true;}}if(changed||positionsDirty)try{positionsDirty=true;Directory.CreateDirectory(Path.GetDirectoryName(DataFile("client_positions.json")));File.WriteAllText(DataFile("client_positions.json"),Json().Serialize(positions));positionsDirty=false;Log("Client positions saved: "+positions.Count);}catch(Exception e){Log("Position save: "+e.Message);}}
  bool retryTarget;
  void PublishTarget(IntPtr h){
@@ -1477,7 +1526,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.13");
+ internal static readonly Version CurrentVersion = new Version("0.7.14");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
