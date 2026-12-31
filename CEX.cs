@@ -1361,7 +1361,7 @@ public partial class CEX : Form {
  Txt(g,"금·일 0시 또는 첫 실행",12,Muted,156,SettingButton(3).Y+3);
  int ay=SettingButton(5).Y;
  Choice(g,AdvanceButton(-1),"−",false);
- Center(g,owner.advanceHours.ToString(),new Rectangle(265,ay,40,24),Ink,14);
+ Center(g,Convert.ToString(owner.advanceHours),new Rectangle(265,ay,40,24),Ink,14);
  Choice(g,AdvanceButton(1),"+",false);
  Txt(g,"시간 전",13,Ink,344,ay+2);
  if(owner.cycleEnabled)Choice(g,MainButton(),"바로 호출",false);
