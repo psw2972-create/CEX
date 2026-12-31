@@ -37,6 +37,10 @@ public partial class CEX {
   var work=new Rectangle(0,0,1920,1040);
   var normal=AlertBounds(new Rectangle(0,0,1024,108),work);
   ExpectBanner(normal.Y>108&&Math.Abs(normal.Width-465)<=1&&normal.X==279,"layout");
+  foreach(int width in new[]{664,800,1024,1280,1440,1920,2560}){
+   var rect=AlertBounds(new Rectangle(0,0,width,108),new Rectangle(0,0,2560,1440));
+   ExpectBanner(Math.Abs(rect.Height-rect.Width*144.0/1260)<=.51,"reference aspect "+width);
+  }
   var above=AlertBounds(new Rectangle(0,930,1024,108),work);
   ExpectBanner(above.Bottom<930&&work.Contains(above),"bottom edge");
   var wav=CuckooChime.Wave();
@@ -46,13 +50,16 @@ public partial class CEX {
   }
   if(Environment.OSVersion.Platform==PlatformID.Win32NT){
    using(var w=new AlertWindow()){
+    ExpectBanner(Math.Abs(w.Opacity-.8)<.001,"80 percent opacity");
     w.Place(normal);w.Progress=.55f;w.Seconds=6;
     foreach(AlertKind k in new[]{AlertKind.Update,AlertKind.Weekly,AlertKind.Complete,AlertKind.Advance}){
      w.Kind=k;w.Caption=k==AlertKind.Advance?"주막 임무 완료까지 02:10:30!":"자동 업데이트 완료!";
      using(var image=new Bitmap(w.Width,w.Height)){
       w.DrawToBitmap(image,w.ClientRectangle);
       Color panel=image.GetPixel(100,5);
-      ExpectBanner(panel.R<50&&panel.G<50&&panel.B<50,"dark panel");
+      Color bottom=image.GetPixel(100,w.Height-4);
+      ExpectBanner(panel.R<80&&panel.G<80&&panel.B<80,"dark panel");
+      ExpectBanner(panel.G>bottom.G+15,"vertical gradient");
       Color pixel=image.GetPixel(110,w.Height-w.Height/6-2);
       ExpectBanner(pixel.ToArgb()!=image.GetPixel(420,w.Height-w.Height/6-2).ToArgb(),"progress");
       ExpectBanner(k==AlertKind.Update?pixel.B>pixel.R:k==AlertKind.Weekly?pixel.R>pixel.B:pixel.G>pixel.R,"paint "+k);

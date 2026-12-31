@@ -1044,7 +1044,8 @@ public partial class CEX : Form {
  }
  static Rectangle AlertBounds(Rectangle overlay,Rectangle work){
   int width=Math.Min(work.Width,Math.Max(300,(int)Math.Round(overlay.Width*.454)));
-  int height=Math.Max(46,(int)Math.Round(width*.14));
+  // The reference banner is 1260 by 144. Keep that aspect across client widths.
+  int height=Math.Max(34,(int)Math.Round(width*144.0/1260));
   int x=Math.Max(work.Left,Math.Min(work.Right-width,overlay.Left+(overlay.Width-width)/2));
   int gap=Math.Max(5,height/6),y=overlay.Bottom+gap;
   if(y+height>work.Bottom)y=overlay.Top-gap-height;
@@ -1057,7 +1058,7 @@ public partial class CEX : Form {
   public AlertWindow(){
    FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;
    AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.Manual;
-   DoubleBuffered=true;Opacity=.99;
+   DoubleBuffered=true;Opacity=.80;
   }
   protected override bool ShowWithoutActivation{get{return true;}}
   protected override CreateParams CreateParams{get{
@@ -1074,6 +1075,9 @@ public partial class CEX : Form {
    using(var shape=Rounded(ClientRectangle,Math.Max(8,Height/3)))Region=new Region(shape);
   }
   public int Seconds;
+  static Color Mix(Color a,Color b,int percent){
+   return Color.FromArgb(a.R+(b.R-a.R)*percent/100,a.G+(b.G-a.G)*percent/100,a.B+(b.B-a.B)*percent/100);
+  }
   void PaintSymbol(Graphics g,Color accent){
    using(var pen=new Pen(accent,2.6f)){
     pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
@@ -1103,8 +1107,11 @@ public partial class CEX : Form {
     Kind==AlertKind.Weekly?Color.FromArgb(255,209,105):
     Kind==AlertKind.SaveError?Color.FromArgb(255,146,133):Color.FromArgb(145,240,188);
    int w=ClientSize.Width,h=ClientSize.Height,pad=h/4,tile=(int)(h*.70f);
-   int left=pad+tile+h/5,right=w-pad,barH=Math.Max(2,h/16);
-   g.Clear(Color.FromArgb(24,32,40));
+   int left=pad+tile+h/5,right=w-pad,barH=Math.Max(2,(int)Math.Round(h*.067));
+   // Allow the client to show through once, via the window opacity.
+   Color top=Mix(Color.FromArgb(29,38,49),accent,9);
+   using(var panel=new LinearGradientBrush(ClientRectangle,top,Color.FromArgb(10,14,21),LinearGradientMode.Vertical))
+    g.FillRectangle(panel,ClientRectangle);
    using(var rim=Rounded(new Rectangle(1,1,w-2,h-2),h/3))
    using(var pen=new Pen(Color.FromArgb(58,Color.White),1.2f))g.DrawPath(pen,rim);
    using(var chip=Rounded(new Rectangle(pad,(h-tile)/2,tile,tile),tile/2))
@@ -1129,7 +1136,9 @@ public partial class CEX : Form {
     using(var bg=new SolidBrush(Color.FromArgb(53,65,75))){
      g.FillPath(bg,path);
      var clip=g.Save();g.SetClip(path,CombineMode.Intersect);
-     g.FillRectangle(ink,track.X,track.Y,track.Width*Progress,barH);g.Restore(clip);
+     using(var shine=new LinearGradientBrush(track,Mix(accent,Color.White,28),accent,LinearGradientMode.Horizontal))
+      g.FillRectangle(shine,track.X,track.Y,track.Width*Progress,barH);
+     g.Restore(clip);
     }
    }
   }
@@ -1723,7 +1732,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.17");
+ internal static readonly Version CurrentVersion = new Version("0.7.18");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
