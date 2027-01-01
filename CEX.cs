@@ -52,16 +52,19 @@ public partial class CEX : Form {
  bool positionsDirty=false;
  bool cycleEnabled=true,restoreEnabled=true,pauseDown=true,cycleDown=true;
  Keys cycleKey=Keys.Oemtilde;
+ Keys resetKey=Keys.F6,registeredResetKey;
+ bool resetDown=true,resetRegistered,askingReset;
+ const int ResetKeyId=903;
  class ClientSlot {public IntPtr h;public int pid;public int slot;public long restoreUntil;public SavedRect restoreTarget;public bool restoreFailed,restoreLogged;}
  public class SavedRect {public int X{get;set;} public int Y{get;set;} public int W{get;set;} public int H{get;set;}}
  System.Collections.Generic.List<ClientSlot> clients=new System.Collections.Generic.List<ClientSlot>();
  System.Collections.Generic.Dictionary<string,SavedRect> positions=new System.Collections.Generic.Dictionary<string,SavedRect>();
- public class MultiPrefs {public bool Cycle{get;set;} public bool Restore{get;set;} public int Key{get;set;} public int? Pause{get;set;}}
- void LoadMulti(){try{var v=Json().Deserialize<MultiPrefs>(File.ReadAllText(DataFile("multi.json")));cycleEnabled=v.Cycle;restoreEnabled=v.Restore;cycleKey=(Keys)v.Key;if(v.Pause.HasValue)hotkey=(Keys)v.Pause.Value;}catch{}try{positions=Json().Deserialize<System.Collections.Generic.Dictionary<string,SavedRect>>(File.ReadAllText(DataFile("client_positions.json")));}catch(Exception e){Log("Position load: "+e.Message);}if(positions==null)positions=new System.Collections.Generic.Dictionary<string,SavedRect>();if(cycleKey==hotkey)cycleEnabled=false;}
- void WriteMulti(Keys pause,Keys main){
-  WriteAtomic(DataFile("multi.json"),Json().Serialize(new MultiPrefs{Cycle=cycleEnabled,Restore=restoreEnabled,Key=(int)main,Pause=(int)pause}),null);
+ public class MultiPrefs {public bool Cycle{get;set;} public bool Restore{get;set;} public int Key{get;set;} public int? Pause{get;set;} public int? Reset{get;set;}}
+ void LoadMulti(){int? savedReset=null;try{var v=Json().Deserialize<MultiPrefs>(File.ReadAllText(DataFile("multi.json")));cycleEnabled=v.Cycle;restoreEnabled=v.Restore;cycleKey=(Keys)v.Key;if(v.Pause.HasValue)hotkey=(Keys)v.Pause.Value;savedReset=v.Reset;}catch{}try{positions=Json().Deserialize<System.Collections.Generic.Dictionary<string,SavedRect>>(File.ReadAllText(DataFile("client_positions.json")));}catch(Exception e){Log("Position load: "+e.Message);}if(positions==null)positions=new System.Collections.Generic.Dictionary<string,SavedRect>();if(cycleKey==hotkey)cycleEnabled=false;resetKey=ResolveReset(savedReset,hotkey,cycleKey);}
+ void WriteMulti(Keys pause,Keys main,Keys reset){
+  WriteAtomic(DataFile("multi.json"),Json().Serialize(new MultiPrefs{Cycle=cycleEnabled,Restore=restoreEnabled,Key=(int)main,Pause=(int)pause,Reset=(int)reset}),null);
  }
- void SaveMulti(){try{WriteMulti(hotkey,cycleKey);}catch(Exception e){Log(e.Message);}}
+ void SaveMulti(){try{WriteMulti(hotkey,cycleKey,resetKey);}catch(Exception e){Log(e.Message);}}
  bool Down(int k){return (GetAsyncKeyState(k)&0x8000)!=0;}
  bool ShortcutPressed(Keys k){return Down((int)(k&Keys.KeyCode))&&Down(17)==((k&Keys.Control)!=0)&&Down(18)==((k&Keys.Alt)!=0)&&Down(16)==((k&Keys.Shift)!=0);}
  [DllImport("user32.dll",SetLastError=true)] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
@@ -141,29 +144,73 @@ public partial class CEX : Form {
   cycleDown=pressed;
   VerifyCycle();
  }
+ static Keys ResolveReset(int? saved,Keys pause,Keys main){
+  Keys key=saved.HasValue?(Keys)saved.Value:Keys.F6;
+  Keys code=key&Keys.KeyCode;
+  if(code==Keys.None||code==Keys.Escape||(int)code>254||key==pause||key==main)return Keys.None;
+  return key;
+ }
+ static uint ResetModifiers(Keys key){
+  return (uint)(((key&Keys.Alt)!=0?1:0)|((key&Keys.Control)!=0?2:0)|((key&Keys.Shift)!=0?4:0));
+ }
+ void ReleaseResetKey(){
+  if(resetRegistered)UnregisterHotKey(Handle,ResetKeyId);
+  registeredResetKey=Keys.None;resetRegistered=false;resetDown=true;
+ }
+ void SyncResetKey(){
+  if(assigning||registeredResetKey==resetKey)return;
+  ReleaseResetKey();
+  if(resetKey==Keys.None)return;
+  registeredResetKey=resetKey;
+  resetRegistered=RegisterHotKey(Handle,ResetKeyId,0x4000u|ResetModifiers(resetKey),(uint)(resetKey&Keys.KeyCode));
+  if(!resetRegistered)Log("Reset shortcut polling: "+Marshal.GetLastWin32Error());
+ }
+ bool ResetEdge(bool down,bool match){
+  bool fire=down&&match&&!resetDown&&!askingReset&&!assigning&&!quitting&&resetKey!=Keys.None;
+  resetDown=down;
+  return fire;
+ }
+ void RequestReset(){
+  if(!keyTimer.Enabled||sessionCleared||trackedGame==IntPtr.Zero||!Enabled)return;
+  foreach(Form f in Application.OpenForms)if(f!=this&&f!=alertWindow&&f!=opacitySettings)return;
+  ResetRecords();
+ }
+ void ResetMessage(IntPtr param){
+  long value=param.ToInt64();
+  if(!resetRegistered||registeredResetKey!=resetKey||((value>>16)&65535)!=(int)(resetKey&Keys.KeyCode)||
+     (value&15)!=ResetModifiers(resetKey))return;
+  if(ResetEdge(true,true))RequestReset();
+ }
  void PollKeys(){
-  SyncPauseKey();SyncCycleKey();
+  SyncPauseKey();SyncCycleKey();SyncResetKey();
   bool p=ShortcutPressed(hotkey),c=ShortcutPressed(cycleKey);
   if(!assigning && p&&!pauseDown)TogglePause();
   pauseDown=p;PollCycle(c);
+  if(!assigning&&resetKey!=Keys.None){
+   bool held=Down((int)(resetKey&Keys.KeyCode));
+   if(ResetEdge(held,held&&ShortcutPressed(resetKey)&&!Down(91)&&!Down(92)))RequestReset();
+  }
  }
  static bool DistinctKeys(Keys pause,Keys main){return pause!=main&&pause!=Keys.None&&main!=Keys.None;}
+ static bool DistinctKeys(Keys pause,Keys main,Keys reset){
+  return DistinctKeys(pause,main)&&(reset==Keys.None||(reset!=pause&&reset!=main));
+ }
  void AssignKey(){
   if(assigning)return;
-  assigning=true;ResetCycle();
+  assigning=true;ResetCycle();ReleaseResetKey();
   if(pauseRegistered){UnregisterHotKey(Handle,902);pauseRegistered=false;}
   if(cycleRegistered){UnregisterHotKey(Handle,901);cycleRegistered=false;}
   try{
    using(var d=new KeyDialog(this)){
     if(d.ShowDialog(opacitySettings)!=DialogResult.OK)return;
-    // Store both keys together before applying either binding.
-    WriteMulti(d.PauseKey,d.MainKey);
-    hotkey=d.PauseKey;cycleKey=d.MainKey;
+    // Save all three shortcuts atomically before changing active bindings.
+    WriteMulti(d.PauseKey,d.MainKey,d.ResetKey);
+    hotkey=d.PauseKey;cycleKey=d.MainKey;resetKey=d.ResetKey;
     try{WriteAtomic(DataFile("hotkey.txt"),((int)hotkey).ToString(),null);}catch(Exception ex){Log(ex.Message);}
    }
   }catch(Exception e){Log(e.Message);MessageBox.Show("단축키를 저장하지 못했습니다.","CUCKOO");}
   finally{
-   pauseDown=cycleDown=true;assigning=false;registeredKey=registeredPauseKey=Keys.None;
+   resetDown=pauseDown=cycleDown=true;assigning=false;registeredKey=registeredPauseKey=Keys.None;
    if(opacitySettings!=null)opacitySettings.Invalidate();
   }
  }
@@ -376,24 +423,25 @@ public partial class CEX : Form {
  void Reprice(){var list=new System.Collections.Generic.List<DropItem>();long total=0;foreach(var r in CombinedDrop()){long v;bool custom=TryPrice(r.name,out v);if(!custom&&r.subtotal==0&&r.name!="현자의원석 (미확정)")continue;long sub=custom?v*r.quantity:r.subtotal;list.Add(new DropItem{name=r.name,quantity=r.quantity,subtotal=sub});total+=sub;}SetDrops(new DropState{items=list.ToArray(),total=total});}
  void EditPrice(string name,long current){using(var d=new PriceDialog(this,name,current)){if(d.ShowDialog()!=DialogResult.OK)return;if(d.restore)prices.Remove(name);else prices[name]=d.price;try{SavePrices();}catch(Exception e){Log(e.Message);}Reprice();if(hourlyMinute>0)hourly=(long)(dropTotal*3600.0/Math.Max(1,HuntElapsed.TotalSeconds));Invalidate();}}
  class KeyDialog:Painted{
-  public Keys PauseKey,MainKey;
+  public Keys PauseKey,MainKey,ResetKey;
   int waiting=-1;
   string hint="";
-  static readonly Rectangle ResetBox=new Rectangle(22,220,132,38),DoneBox=new Rectangle(358,220,120,38),CloseBox=new Rectangle(444,8,42,40);
-  public KeyDialog(CEX o):base(o,500,278){PauseKey=o.hotkey;MainKey=o.cycleKey;Text="단축키 설정";}
+  static readonly Rectangle ResetBox=new Rectangle(22,278,132,38),DoneBox=new Rectangle(358,278,120,38),CloseBox=new Rectangle(444,8,42,40);
+  public KeyDialog(CEX o):base(o,500,336){PauseKey=o.hotkey;MainKey=o.cycleKey;ResetKey=o.resetKey;Text="단축키 설정";}
   static string KeyName(Keys k){
+   if(k==Keys.None)return "미지정";
    return ((k&Keys.Control)!=0?"Ctrl+":"")+((k&Keys.Alt)!=0?"Alt+":"")+((k&Keys.Shift)!=0?"Shift+":"")+
     ((k&Keys.KeyCode)==Keys.Oemtilde?"`":(k&Keys.KeyCode).ToString());
   }
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;Setup(g);Txt(g,Text,20,Ink,22,16,true);Center(g,"×",CloseBox,Muted,24);
-   Fill(g,new Rectangle(22,61,456,119),PanelColor);
-   for(int i=0;i<2;i++){
+   Fill(g,new Rectangle(22,61,456,177),PanelColor);
+   for(int i=0;i<3;i++){
     int y=74+i*58;
-    Txt(g,i==0?"사냥 일시정지 / 재개":"본클라 활성화",16,Ink,36,y+5,true);
+    Txt(g,i==0?"사냥 일시정지 / 재개":i==1?"본클라 활성화":"측정 초기화",16,Ink,36,y+5,true);
     var box=new Rectangle(204,y,173,33);
     Fill(g,box,waiting==i?Selected:Color.FromArgb(25,27,31));
-    string value=waiting==i?"키 입력 대기":KeyName(i==0?PauseKey:MainKey);
+    string value=waiting==i?"키 입력 대기":KeyName(i==0?PauseKey:i==1?MainKey:ResetKey);
     using(var font=FitFont(g,value,165,16))
     using(var brush=new SolidBrush(waiting==i?Accent:Ink))
     using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
@@ -401,7 +449,7 @@ public partial class CEX : Form {
     var change=new Rectangle(387,y,78,33);
     Fill(g,change,Selected);Center(g,waiting==i?"취소":"변경",change,Accent);
    }
-   Center(g,hint.Length>0?hint:waiting>=0?"사용할 키를 누르세요. Esc로 취소합니다.":"",new Rectangle(15,182,470,32),hint.Length>0?Color.Salmon:Muted,14);
+   Center(g,hint.Length>0?hint:waiting>=0?"사용할 키를 누르세요. Esc로 취소합니다.":ResetKey==Keys.None?"측정 초기화 키를 지정해 주세요.":"측정 초기화는 확인 후 실행됩니다.",new Rectangle(15,240,470,32),hint.Length>0?Color.Salmon:Muted,14);
    Fill(g,ResetBox,PanelColor);Center(g,"기본값 복원",ResetBox,Ink);
    Fill(g,DoneBox,Accent);Center(g,"완료",DoneBox,Color.FromArgb(18,40,26));
   }
@@ -409,11 +457,11 @@ public partial class CEX : Form {
    if(e.Button!=MouseButtons.Left)return;
    Point p=Logical(e.Location);hint="";
    if(CloseBox.Contains(p)){DialogResult=DialogResult.Cancel;return;}
-   for(int i=0;i<2;i++)if(new Rectangle(204,74+i*58,261,33).Contains(p))waiting=waiting==i?-1:i;
-   if(ResetBox.Contains(p)){PauseKey=Keys.F4;MainKey=Keys.Oemtilde;waiting=-1;}
+   for(int i=0;i<3;i++)if(new Rectangle(204,74+i*58,261,33).Contains(p))waiting=waiting==i?-1:i;
+   if(ResetBox.Contains(p)){PauseKey=Keys.F4;MainKey=Keys.Oemtilde;ResetKey=Keys.F6;waiting=-1;}
    if(DoneBox.Contains(p)){
     if(waiting>=0)hint="키 입력을 완료하거나 취소해 주세요.";
-    else if(!DistinctKeys(PauseKey,MainKey))hint="두 기능에는 서로 다른 키를 지정해 주세요.";
+    else if(!DistinctKeys(PauseKey,MainKey,ResetKey))hint="각 기능에는 서로 다른 키를 지정해 주세요.";
     else DialogResult=DialogResult.OK;
    }
    Invalidate();
@@ -426,8 +474,8 @@ public partial class CEX : Form {
    if(waiting<0)return base.ProcessCmdKey(ref m,key);
    Keys code=key&Keys.KeyCode;
    if(code==Keys.ShiftKey||code==Keys.ControlKey||code==Keys.Menu||code==Keys.LWin||code==Keys.RWin||code==Keys.None)return true;
-   if(key==(waiting==0?MainKey:PauseKey))hint="다른 기능에 이미 지정한 단축키입니다.";
-   else{if(waiting==0)PauseKey=key;else MainKey=key;waiting=-1;hint="";}
+   if((waiting!=0&&key==PauseKey)||(waiting!=1&&key==MainKey)||(waiting!=2&&key==ResetKey))hint="다른 기능에 이미 지정한 단축키입니다.";
+   else{if(waiting==0)PauseKey=key;else if(waiting==1)MainKey=key;else ResetKey=key;waiting=-1;hint="";}
    Invalidate();return true;
   }
  }
@@ -641,9 +689,9 @@ public partial class CEX : Form {
   int interval=present?100:IdleScanMs;
   if(timer.Interval!=interval)timer.Interval=interval;
   if(present && !keyTimer.Enabled){
-   pauseDown=true;ResetCycle();keyTimer.Start();
+   resetDown=pauseDown=true;ResetCycle();keyTimer.Start();
   }else if(!present && keyTimer.Enabled){
-   keyTimer.Stop();ResetCycle();
+   keyTimer.Stop();ResetCycle();ReleaseResetKey();
    if(pauseRegistered)UnregisterHotKey(Handle,902);
    if(cycleRegistered)UnregisterHotKey(Handle,901);
    pauseRegistered=cycleRegistered=false;registeredPauseKey=registeredKey=Keys.None;
@@ -1060,7 +1108,7 @@ public partial class CEX : Form {
  [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h,uint key,byte alpha,uint flags);
  void ApplyOverlayOpacity(){Opacity=opacityPercent/100.0;if(IsHandleCreated)EnsureClickThrough();}
  void EnsureClickThrough(){int style=GetWindowLong(Handle,-20);SetWindowLong(Handle,-20,(style|0x00080000)&~0x00000020 | (CanMove?0:0x00000020));SetLayeredWindowAttributes(Handle,0,(byte)Math.Round(opacityPercent*255.0/100.0),2);}
- protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);registeredKey=registeredPauseKey=Keys.None;cycleRegistered=pauseRegistered=false;EnsureClickThrough();}
+ protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);resetDown=true;resetRegistered=false;registeredResetKey=Keys.None;registeredKey=registeredPauseKey=Keys.None;cycleRegistered=pauseRegistered=false;EnsureClickThrough();}
  void OpenOpacitySettings(){
  if(opacitySettings!=null&&!opacitySettings.IsDisposed){opacitySettings.Activate();return;}
  var f=new SettingsWindow(this);opacitySettings=f;f.FormClosed+=(a,b)=>{opacitySettings=null;EnsureClickThrough();};f.Show();EnsureClickThrough();
@@ -1401,7 +1449,14 @@ public partial class CEX : Form {
 
  Form trayPopup;
  void OpenTray(){if(trayPopup!=null&&!trayPopup.IsDisposed){trayPopup.Close();return;}var f=new TrayPopup(this);trayPopup=f;f.FormClosed+=(a,b)=>trayPopup=null;f.Show();f.Activate();}
- void ResetRecords(){if(AskReset()){if(!ClearHistory(HistoryPath(),UpdateStatePath())){MessageBox.Show("사냥 기록을 삭제할 수 없어 초기화를 취소했습니다.","CUCKOO");return;}StopDrop();SetManualPause(false);InterruptCount();ResetClocks();priorDrop=new DropState();huntStarted=false;battles=0;measuredBattles=0;totalBattleSeconds=0;StartDrop();Invalidate();}}
+ void ResetRecords(){
+  if(askingReset||assigning||quitting||sessionCleared)return;
+  askingReset=true;
+  try{if(!AskReset()||quitting||sessionCleared)return;
+  if(!ClearHistory(HistoryPath(),UpdateStatePath())){MessageBox.Show("사냥 기록을 삭제할 수 없어 초기화를 취소했습니다.","CUCKOO");return;}StopDrop();SetManualPause(false);InterruptCount();ResetClocks();priorDrop=new DropState();huntStarted=false;battles=0;measuredBattles=0;totalBattleSeconds=0;StartDrop();Invalidate();
+  if(opacitySettings!=null)opacitySettings.Invalidate();
+  }finally{askingReset=false;}
+ }
  const string Homepage="https://cuckoo-patch.mattetiger8192.chatgpt.site/";
  static void OpenHomepage(){
   try{Process.Start(new ProcessStartInfo(Homepage){UseShellExecute=true});}
@@ -1678,12 +1733,13 @@ public partial class CEX : Form {
  var rect=new Rectangle(16,82,logicalWidth-32,13);using(var p=Rounded(rect,8))using(var b=new SolidBrush(Color.FromArgb(53,57,66))){g.FillPath(b,p);if(hasValue&&ratio>0){g.SetClip(p);using(var fill=new SolidBrush(tone))using(var fp=Rounded(new Rectangle(16,82,Math.Max(8,(int)((logicalWidth-32)*ratio)),13),8))g.FillPath(fill,fp);g.ResetClip();}}
  }
  protected override void OnFormClosing(FormClosingEventArgs e){if(!quitting && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;ShowInTaskbar=false;return;}base.OnFormClosing(e);}
- protected override void OnFormClosed(FormClosedEventArgs e){if(pauseRegistered)UnregisterHotKey(Handle,902);if(cycleRegistered)UnregisterHotKey(Handle,901);keyTimer.Stop();timer.Stop();if(alertWindow!=null)alertWindow.Dispose();FinishHistory();StopDrop();if(opacitySettings!=null)opacitySettings.Close();tray.Visible=false;tray.Dispose();base.OnFormClosed(e);}
+ protected override void OnFormClosed(FormClosedEventArgs e){ReleaseResetKey();if(pauseRegistered)UnregisterHotKey(Handle,902);if(cycleRegistered)UnregisterHotKey(Handle,901);keyTimer.Stop();timer.Stop();if(alertWindow!=null)alertWindow.Dispose();FinishHistory();StopDrop();if(opacitySettings!=null)opacitySettings.Close();tray.Visible=false;tray.Dispose();base.OnFormClosed(e);}
  protected override bool ShowWithoutActivation {get{return true;}}
  protected override CreateParams CreateParams { get { var cp=base.CreateParams; cp.ExStyle=(cp.ExStyle | 0x00000080 | 0x08000000 | 0x00080000 | 0x00000020) & ~0x00040000; return cp; } }
  protected override void WndProc(ref Message m){
   if(m.Msg==EndSessionMessage&&ShouldClearSession(m.Msg,m.WParam,m.LParam))
    ClearSession(HistoryPath(),UpdateStatePath());
+  if(m.Msg==0x0312&&m.WParam.ToInt32()==ResetKeyId){ResetMessage(m.LParam);return;}
   if(m.Msg==0x0312&&m.WParam.ToInt32()==902){return;}if(m.Msg==0x0312&&m.WParam.ToInt32()==901){if(trackedGame!=IntPtr.Zero&&((m.LParam.ToInt64()>>16)&65535)==(int)(cycleKey&Keys.KeyCode))CycleInput(true);return;}if(m.Msg==0x02E0){Invalidate();return;}if(m.Msg==0x0084){m.Result=new IntPtr(CanMove?1:-1);return;}if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}base.WndProc(ref m);}
  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
@@ -1877,7 +1933,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.20");
+ internal static readonly Version CurrentVersion = new Version("0.7.21");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
@@ -1924,6 +1980,7 @@ internal static class CexUpdate {
   "14ad0aea1d9a6e431d9763dfea7d0b5317c35c71fd125a6aa2438ac51e53148a", // 0.7.17
   "04e26ab966ca2effda649a2a421fd595ac6b46f4ef7cd5fb89dcd32c01d13ac4", // 0.7.18
   "1ce80b73377d6759edd731928366c123f81270f9f91a3b57c65a6993b0fc0947", // 0.7.19
+  "83e2b8ccdb223592492be61311fb6905acc2d2e39d6e11f4b145744d350056b5", // 0.7.20
  };
  [StructLayout(LayoutKind.Sequential)]
  struct NativeInfo{

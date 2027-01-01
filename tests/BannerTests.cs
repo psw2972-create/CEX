@@ -37,6 +37,26 @@ public partial class CEX {
   ExpectBanner(VolumeFromX(-3)==0&&VolumeFromX(625)==100&&AlertWave(0)==null,"limits and mute");
   ExpectBanner(!DistinctKeys(Keys.F4,Keys.F4)&&DistinctKeys(Keys.F4,Keys.Oemtilde),"duplicate shortcut");
   ExpectBanner(Homepage=="https://cuckoo-patch.mattetiger8192.chatgpt.site/","homepage");
+  var legacyKeys=o.Json().Deserialize<MultiPrefs>("{\"Key\":192,\"Pause\":115}");
+  ExpectBanner(!legacyKeys.Reset.HasValue&&ResolveReset(legacyKeys.Reset,Keys.F4,Keys.Oemtilde)==Keys.F6,"legacy defaults to F6");
+  ExpectBanner(ResolveReset(null,Keys.F6,Keys.Oemtilde)==Keys.None&&ResolveReset(null,Keys.F4,Keys.F6)==Keys.None,"preserve assigned F6");
+  ExpectBanner(ResolveReset(0,Keys.F4,Keys.Oemtilde)==Keys.None,"explicit unassigned");
+  var combo=Keys.Control|Keys.Shift|Keys.F8;
+  var stored=o.Json().Deserialize<MultiPrefs>(o.Json().Serialize(new MultiPrefs{Key=(int)Keys.Oemtilde,Pause=(int)Keys.F4,Reset=(int)combo}));
+  ExpectBanner(ResolveReset(stored.Reset,(Keys)stored.Pause.Value,(Keys)stored.Key)==combo&&ResetModifiers(combo)==6,"reset combo saved");
+  ExpectBanner(DistinctKeys(Keys.F4,Keys.Oemtilde,Keys.F6)&&!DistinctKeys(Keys.F4,Keys.Oemtilde,Keys.F4)&&!DistinctKeys(Keys.F4,Keys.Oemtilde,Keys.Oemtilde),"three shortcuts");
+  o.resetKey=Keys.F6;o.resetDown=true;
+  ExpectBanner(!o.ResetEdge(true,true)&&!o.ResetEdge(false,false),"ignore held during startup");
+  ExpectBanner(o.ResetEdge(true,true)&&!o.ResetEdge(true,true),"single prompt on hold and duplicate input");
+  o.ResetEdge(false,false);o.askingReset=true;
+  ExpectBanner(!o.ResetEdge(true,true),"ignore reentrant reset");
+  o.askingReset=false;o.ResetEdge(false,false);o.assigning=true;
+  ExpectBanner(!o.ResetEdge(true,true),"ignore when assigning keys");
+  o.assigning=false;o.ResetEdge(false,false);
+  ExpectBanner(!o.ResetEdge(true,false)&&!o.ResetEdge(true,true),"modifier released before primary");
+  o.ResetEdge(false,false);ExpectBanner(o.ResetEdge(true,true),"next press after release");
+  o.resetKey=Keys.None;o.ResetEdge(false,false);
+  ExpectBanner(!o.ResetEdge(true,true),"unassigned reset never fires");
   var b=new BannerClock();
   foreach(AlertKind k in new[]{AlertKind.Update,AlertKind.Weekly,AlertKind.Complete,AlertKind.Advance}){
    b.Start(k,0);
