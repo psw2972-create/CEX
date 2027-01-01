@@ -25,6 +25,18 @@ public partial class CEX {
   ExpectBanner(o.FormatPrefs()==old+",1,2,0","round trip");
   o.ParsePrefs(old+",1,100,1");
   ExpectBanner(o.advanceHours==1&&!o.muteAlerts,"invalid hours");
+  ExpectBanner(o.alertVolume==60,"legacy volume");
+  for(int level=0;level<=100;level++){
+   o.ParsePrefs(old+",1,2,0,"+level);
+   o.ParsePrefs(o.FormatPrefs());
+   ExpectBanner(o.alertVolume==level&&o.muteAlerts&&o.advanceHours==2&&o.deleteOnExit&&o.battleOnly,"volume round trip "+level);
+   ExpectBanner(VolumeFromX(60+level*4)==level,"slider "+level);
+  }
+  o.ParsePrefs(old+",1,2,1,101");
+  ExpectBanner(o.alertVolume==60&&!o.muteAlerts,"bad volume fallback");
+  ExpectBanner(VolumeFromX(-3)==0&&VolumeFromX(625)==100&&AlertWave(0)==null,"limits and mute");
+  ExpectBanner(!DistinctKeys(Keys.F4,Keys.F4)&&DistinctKeys(Keys.F4,Keys.Oemtilde),"duplicate shortcut");
+  ExpectBanner(Homepage=="https://cuckoo-patch.mattetiger8192.chatgpt.site/","homepage");
   var b=new BannerClock();
   foreach(AlertKind k in new[]{AlertKind.Update,AlertKind.Weekly,AlertKind.Complete,AlertKind.Advance}){
    b.Start(k,0);
@@ -47,6 +59,14 @@ public partial class CEX {
   ExpectBanner(above.Bottom<930&&work.Contains(above),"bottom edge");
   var wav=CuckooChime.Wave();
   ExpectBanner(wav.Length==345644&&System.Text.Encoding.ASCII.GetString(wav,8,4)=="WAVE","embedded cue");
+  var normalWave=AlertWave(60);var quiet=AlertWave(30);var loud=AlertWave(100);
+  bool exact=true,scaled=true;
+  for(int i=0;i<wav.Length;i++)if(normalWave[i]!=wav[i]||(i<44&&(quiet[i]!=wav[i]||loud[i]!=wav[i])))exact=false;
+  for(int i=44;i<wav.Length;i+=2){
+   int sample=BitConverter.ToInt16(wav,i);
+   if(BitConverter.ToInt16(quiet,i)!=sample/2||BitConverter.ToInt16(loud,i)!=sample*100/60)scaled=false;
+  }
+  ExpectBanner(exact&&scaled,"original at 60, correct gain, no clipping");
   using(var player=new System.Media.SoundPlayer(new MemoryStream(wav))){
    player.Load();ExpectBanner(player.IsLoadCompleted,"sound loads");
   }
