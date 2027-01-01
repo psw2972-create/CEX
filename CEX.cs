@@ -972,7 +972,7 @@ public partial class CEX : Form {
  tray=new NotifyIcon();tray.Icon=Icon;tray.Text="CUCKOO v"+CexUpdate.CurrentVersion;tray.Visible=true;
  tray.MouseUp+=(a,b)=>{if(b.Button==MouseButtons.Right)OpenTray();};
  tray.MouseDoubleClick+=(a,b)=>{if(b.Button==MouseButtons.Left)OpenOpacitySettings();};
- ReadLogin(Array.IndexOf(Environment.GetCommandLineArgs(),LoginArgument)<0);LoadExtra();baekchilEnabled=baekchil.Enabled;StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();StartUpdateCheck();};}
+ ReadLogin(Array.IndexOf(Environment.GetCommandLineArgs(),LoginArgument)<0);LoadExtra();baekchilEnabled=baekchil.Enabled;StartDrop();RestoreUpdate();keyTimer.Interval=25;keyTimer.Tick+=(s,e)=>{try{PollKeys();}catch(Exception ex){Log(ex.Message);}};timer.Interval=100;timer.Tick+=(s,e)=>Tick();timer.Start();Shown+=(s,e)=>{Tick();var a=Environment.GetCommandLineArgs();if(a.Length>1&&a[1]=="--updated")CexUpdate.CleanupBackup();CexUpdate.ScheduleReplacementCleanup();StartUpdateCheck();};}
 
  int opacityPercent=100;
  Form opacitySettings;
@@ -1737,7 +1737,7 @@ public partial class CEX : Form {
 
 internal static class CexUpdate {
  // The release workflow reads the first literal Version constructor.
- internal static readonly Version CurrentVersion = new Version("0.7.18");
+ internal static readonly Version CurrentVersion = new Version("0.7.19");
  internal static bool ShouldInstall(string value,bool force){
   Version candidate;
   if(String.IsNullOrEmpty(value)||!Valid(value)||!Version.TryParse(value,out candidate))return false;
@@ -1762,6 +1762,78 @@ internal static class CexUpdate {
  }catch(Exception e){Log(e);if(tmp!=null)try{File.Delete(tmp);}catch{}return null;}}
  public static void Launch(Download u){if(!Hash(u.path).Equals(u.hash,StringComparison.OrdinalIgnoreCase))throw new IOException("Update hash mismatch");Process.Start(new ProcessStartInfo(u.path,"--apply "+Q(Application.ExecutablePath)+" "+Process.GetCurrentProcess().Id+" "+u.hash){UseShellExecute=true,Verb="runas"});}
  static string BackupPath(string target){using(var sha=System.Security.Cryptography.SHA256.Create()){string key=BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(target).ToUpperInvariant()))).Replace("-","");return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CUCKOO","Backup",key+".bak");}}
+ // Only approved release binaries can be removed. Never search the profile or subfolders.
+ static readonly System.Collections.Generic.HashSet<string> PreviousReleases=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal){
+  "f6055f424e5d013aa8dd84a350e5cc2dddfa9117ff5f082b8a981635abc29565", // 0.7.0
+  "e7da28a7a47ee79b90072a157bc406610c8cb95856b7e6e0841828a30c280495", // 0.7.1
+  "d659ed4369018b3722c4a9815c2c4e719c41c693103020a9c385830e230f8dd2", // 0.7.2
+  "c60190f86aa121bd491be3257925b0bc06671b508a51712e3d61289a7b8e70c8", // 0.7.3
+  "6cb27e1bac53bc35a536cafbf400729bb6c7659a85e3e8105f2dde398186ee23", // 0.7.4
+  "bac7a1b0f9e12b9125a2549016b8b4d90f2cba051f8365cc12ba18425325396b", // 0.7.5
+  "24756f87036232324c27ca735ace9dfd23f391e6ad64a48fa3025747eef5c23c", // 0.7.6
+  "d56388c777c1cf4a674c1ebf510fa220857741e290769ee3394134ec2f591d35", // 0.7.7
+  "21352145a1fc276c814b12b377c448f58b38e383dd7b8f57f94c03d3a3674578", // 0.7.8
+  "3a07fdaec9b85b78136643a3b77de673ae044b9137da9b4c5b5c175e4606cf0e", // 0.7.9
+  "5828733bc0d2468187569f72f1e134e7419db60f84d0a2f17a6483942f372a8c", // 0.7.10
+  "f9ef4527b4fcb834283f6c75650d41dc2ca601b0429a0e979f489cf4980975f5", // 0.7.11
+  "5b09b700ecb147f9a55a2ad95f93b8f77b2ec4c96506fd478b56f6b3c4895376", // 0.7.12
+  "6e0a3c23ba24d4d6f8df90d5714528f55c05114b8c63d181702df4fe2c0288a6", // 0.7.13
+  "baf318458a67e74aaaa2d3ef56990d52b2492c3682301e306d2c62afb70cedb1", // 0.7.14
+  "c9ec0890b0e39cffe11859b252bb37eac3a22d2f03939daf3ad618e64619a986", // 0.7.15
+  "4926bf7fd2f75ab7dd8ff076563c3dec2b233b8b9f16fee571eb8e9129002afe", // 0.7.16
+  "14ad0aea1d9a6e431d9763dfea7d0b5317c35c71fd125a6aa2438ac51e53148a", // 0.7.17
+  "04e26ab966ca2effda649a2a421fd595ac6b46f4ef7cd5fb89dcd32c01d13ac4", // 0.7.18
+ };
+ [StructLayout(LayoutKind.Sequential)]
+ struct NativeInfo{
+  public uint attributes;
+  public System.Runtime.InteropServices.ComTypes.FILETIME creation,access,write;
+  public uint volume,sizeHigh,sizeLow,links,indexHigh,indexLow;
+ }
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint mode,uint flags,IntPtr template);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,out NativeInfo info);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,int kind,ref byte delete,uint size);
+ internal static bool IsReplacementName(string name){
+  return System.Text.RegularExpressions.Regex.IsMatch(name,@"\ACUCKOO\.exe~RF[0-9a-f]{8}\.TMP\z",
+   System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+ }
+ internal static int CleanReplacements(string exe,System.Collections.Generic.HashSet<string> releases){
+  if(Environment.OSVersion.Platform!=PlatformID.Win32NT||!String.Equals(Path.GetFileName(exe),"CUCKOO.exe",StringComparison.OrdinalIgnoreCase)||!File.Exists(exe))return 0;
+  string folder=Path.GetDirectoryName(exe);
+  if((File.GetAttributes(folder)&FileAttributes.ReparsePoint)!=0)return 0;
+  int removed=0;
+  foreach(string path in Directory.EnumerateFiles(folder,"CUCKOO.exe~RF*.TMP",SearchOption.TopDirectoryOnly)){
+   if(!IsReplacementName(Path.GetFileName(path)))continue;
+   try{
+    // GENERIC_READ | DELETE, no sharing, OPEN_EXISTING, OPEN_REPARSE_POINT.
+    // Check and remove through the same handle so a name swap cannot redirect deletion.
+    using(var file=CreateFileW(path,0x80010000,0,IntPtr.Zero,3,0x00200000,IntPtr.Zero)){
+     if(file.IsInvalid)continue;
+     NativeInfo info;
+     if(!GetFileInformationByHandle(file,out info)||info.links!=1||
+        ((FileAttributes)info.attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint|FileAttributes.ReadOnly|FileAttributes.System))!=0||
+        info.sizeHigh!=0||info.sizeLow==0||info.sizeLow>536870912)continue;
+     using(var input=new FileStream(file,FileAccess.Read,65536,false))
+     using(var sha=System.Security.Cryptography.SHA256.Create()){
+      string digest=BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();
+      if(!releases.Contains(digest))continue;
+      byte delete=1;
+      if(SetFileInformationByHandle(file,4,ref delete,1))removed++; // FileDispositionInfo
+     }
+    }
+   }catch(IOException){}catch(UnauthorizedAccessException){}
+  }
+  return removed;
+ }
+ public static void ScheduleReplacementCleanup(){
+  string exe=Application.ExecutablePath;
+  System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+   try{CleanReplacements(exe,PreviousReleases);}catch(Exception e){Log(e);}
+  });
+ }
  public static void CleanupBackup(){try{File.Delete(BackupPath(Application.ExecutablePath));File.Delete(Application.ExecutablePath+".bak");}catch(Exception e){Log(e);}}
  public static void Cleanup(string[] a){if(a.Length!=2||a[0]!="--updated")return;try{string p=a[1];if(Path.GetDirectoryName(p)!=Path.GetDirectoryName(Application.ExecutablePath)||!Path.GetFileName(p).StartsWith("CEX-update-",StringComparison.Ordinal))return;for(int i=0;i<20;i++){try{File.Delete(p);break;}catch(IOException){System.Threading.Thread.Sleep(100);}}}catch(Exception e){Log(e);}}
  public static bool Apply(string[] a){if(a.Length!=4||a[0]!="--apply")return false;string target=a[1],self=Application.ExecutablePath,backup=BackupPath(target);bool replaced=false;try{
